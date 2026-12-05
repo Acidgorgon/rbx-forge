@@ -1689,7 +1689,7 @@ export class SyncEngine {
       // but a stale DataModel or window (see the header). Held; the disk keeps its copy.
       if (this.store.superseded(s.placeKey, u.file, hashText(cS))) {
         const note = `Studio shows an older copy than the disk copy it already confirmed (a second Studio window or a playtest copy of this place, or Rojo's change undone in Studio): nothing was written. Take disk keeps the disk copy (Rojo pushes it to Studio), Take Studio writes the older copy to disk`
-        this.hold(s, u, studioText, cS, diskText, base.text, 'both-changed', { note })
+        this.hold(s, u, studioText, cS, diskText, base.text, 'both-changed', { note, stale: true })
         return this.entry(u.file, 'conflict', u.instancePath, { note })
       }
       const trashPath = await this.backup(map, u.file, 'edited in Studio, written to disk (pulled)')
@@ -1758,9 +1758,9 @@ export class SyncEngine {
     return text
   }
 
-  private hold(s: Session, u: { kind: UnitKind; file: string; instancePath: string[] }, studioText: string, studioCanon: string, disk: string, base: string | null, reason: SyncConflictInfo['reason'], flags: { studioDeleted?: boolean; diskDeleted?: boolean; note?: string; shared?: boolean } = {}): void {
+  private hold(s: Session, u: { kind: UnitKind; file: string; instancePath: string[] }, studioText: string, studioCanon: string, disk: string, base: string | null, reason: SyncConflictInfo['reason'], flags: { studioDeleted?: boolean; diskDeleted?: boolean; note?: string; shared?: boolean; stale?: boolean } = {}): void {
     s.conflicts.set(u.file, {
-      info: { placeKey: s.placeKey, file: u.file, instancePath: u.instancePath, base, disk, studio: studioText, reason, ...(flags.note ? { note: flags.note } : {}) },
+      info: { placeKey: s.placeKey, file: u.file, instancePath: u.instancePath, base, disk, studio: studioText, reason, ...(flags.note ? { note: flags.note } : {}), ...(flags.stale ? { stale: true } : {}) },
       kind: u.kind,
       studioText,
       studioCanon,

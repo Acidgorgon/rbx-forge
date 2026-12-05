@@ -60,6 +60,17 @@ export function ForgeSyncSettings() {
           </div>
         </div>
       )}
+      {s.engine === 'forge' && (
+        <div className="set-row">
+          <div className="set-text">
+            <div className="set-title">Team sync</div>
+            <div className="note">Rojo lets one person per Team Create place sync at a time: everyone else's Rojo is refused ("already syncing"). With Team sync on, when someone else's Rojo syncs the place, Forge sends your disk edits to Studio itself through the Forge Bridge plugin, so you both sync at once. Everyone's Studio edits still reach your disk. It stops as soon as your own Rojo connects.</div>
+          </div>
+          <div className="set-ctl">
+            <input type="checkbox" className="switch" checked={s.teamSync} onChange={(e) => void save({ teamSync: e.target.checked })} aria-label="Team sync" />
+          </div>
+        </div>
+      )}
     </>
   )
 }

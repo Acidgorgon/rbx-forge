@@ -1,6 +1,6 @@
 --!nonstrict
 -- forge-bridge-version: __FORGE_BRIDGE_VERSION__
--- forge-bridge-template: 17
+-- forge-bridge-template: 18
 -- Forge Bridge: the Studio side of RBX Forge's "Studio check". RBX Forge writes this plugin into the
 -- local Plugins folder; it polls Forge on 127.0.0.1 for jobs. A job plays a VFX Lab effect, an
 -- Animation Lab clip or an Ability Composer move on a small stage in front of a fixed camera, while
@@ -63,6 +63,12 @@
 -- not read, Forge's own reading of the XML is built with Instance.new), and they are parented under
 -- the job's parent inside one ChangeHistoryService recording, so Ctrl+Z removes them (and brings back
 -- what "replace" removed).
+-- Version 18: Team sync. In a Team Create place each poll also says who else is in the place
+-- (tc=1&tm=<names>) and who holds Rojo's own sync lock (ServerStorage.__Rojo_SessionLock, the
+-- ObjectValue Rojo's Studio plugin uses so only one person per Team Create place syncs): rl=<name> for
+-- someone else, rm=1 for this person. When someone else holds it, this person's Rojo is refused, so
+-- Forge sends their disk edits to Studio through this plugin (the Forge Direct Sync push batches) and
+-- two people can sync one place at once. The plugin only reads the lock; it never takes or clears it.
 --
 -- Roblox APIs used (Creator Hub): HttpService:RequestAsync, KeyframeSequenceProvider:
 -- RegisterKeyframeSequence, Animator:LoadAnimation / StepAnimations (edit-mode preview),
@@ -2696,6 +2702,39 @@ end
 
 -- ------------------------------------------------------------ poll loop
 
+-- v18: who else is in this Team Create place and who holds Rojo's sync lock, as poll parameters ("" in
+-- a place nobody else can be in). Rojo's Studio plugin treats the lock as held while its Value is a
+-- Player still in the place; the same test here, so Forge sees exactly what Rojo will refuse.
+local ROJO_LOCK = "__Rojo_SessionLock"
+local TEAM_MAX = 16
+local function teamQuery(): string
+	local ok, query = pcall(function()
+		local players = Players:GetPlayers()
+		if #players == 0 then
+			return ""
+		end
+		local me = Players.LocalPlayer
+		local others = {}
+		for _, player in players do
+			if player ~= me and #others < TEAM_MAX then
+				table.insert(others, player.Name)
+			end
+		end
+		local q = "&tc=1&tm=" .. HttpService:UrlEncode(table.concat(others, ","))
+		local lock = ServerStorage:FindFirstChild(ROJO_LOCK)
+		local holder = if lock and lock:IsA("ObjectValue") then lock.Value else nil
+		if holder and holder:IsA("Player") and holder.Parent then
+			if holder == me then
+				q ..= "&rm=1"
+			else
+				q ..= "&rl=" .. HttpService:UrlEncode(holder.Name)
+			end
+		end
+		return q
+	end)
+	return if ok and type(query) == "string" then query else ""
+end
+
 plugin.Unloading:Connect(function()
 	alive = false
 end)
@@ -2710,6 +2749,7 @@ task.spawn(function()
 		-- v12: this window's sync state, so Forge can ask for a fresh check (see the header).
 		local sentSession = sync.session or ""
 		query ..= "&sync=" .. HttpService:UrlEncode(sentSession) .. "&probe=" .. SYNC_PROBE
+		query ..= teamQuery()
 		if game.PlaceId == 0 then
 			local link = nil
 			pcall(function()

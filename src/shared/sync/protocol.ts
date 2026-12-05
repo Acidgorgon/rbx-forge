@@ -18,7 +18,7 @@
 // full snapshot. Everything that arrives is checked here (pure, no I/O) before main sees it: shapes,
 // sizes and bounds, so a broken or hostile client cannot hand the engine odd paths or huge strings.
 
-import { FINGERPRINT_NAMES, type PlaceFingerprint, type StudioChange, type StudioNode, type StudioOutlineNode, type SyncPlace, type SyncRef, type SyncValue } from './types.ts'
+import { FINGERPRINT_NAMES, ROBLOX_NAME_RE, TEAM_MAX, type PlaceFingerprint, type StudioTeam, type StudioChange, type StudioNode, type StudioOutlineNode, type SyncPlace, type SyncRef, type SyncValue } from './types.ts'
 import { identifyText } from './labels.ts'
 
 // Plugin v13: the DataModel the plugin runs in (RunService:IsEdit / IsRunning / IsRunMode).
@@ -100,6 +100,8 @@ export interface SyncPollInfo {
   // Unpublished places: the ForgeSyncLink attribute.
   link?: string
   pluginVersion?: number
+  // Plugin v18, in Team Create only (absent otherwise): the others in the place and Rojo's sync lock.
+  team?: StudioTeam
 }
 
 export type SyncPushOp =
@@ -469,7 +471,22 @@ export function parsePollSync(params: URLSearchParams): SyncPollInfo | null {
   if (link && LINK_ID_RE.test(link)) info.link = link
   const v = Number(params.get('v'))
   if (Number.isSafeInteger(v) && v > 0) info.pluginVersion = v
+  const team = parsePollTeam(params)
+  if (team) info.team = team
   return info
+}
+
+// Plugin v18's Team Create part of a poll: tc=1 (Team Create), tm=<other user names, comma separated>,
+// rl=<user name> (someone else holds Rojo's sync lock) or rm=1 (this person's Rojo holds it). Names that
+// are not Roblox user names are dropped: they are only shown, never used as paths.
+export function parsePollTeam(params: URLSearchParams): StudioTeam | undefined {
+  if (params.get('tc') !== '1') return undefined
+  const others = [...new Set((params.get('tm') ?? '').split(',').map((n) => n.trim()).filter((n) => ROBLOX_NAME_RE.test(n)))].slice(0, TEAM_MAX)
+  const team: StudioTeam = { others }
+  const holder = params.get('rl')
+  if (params.get('rm') === '1') team.rojoMine = true
+  else if (holder && ROBLOX_NAME_RE.test(holder)) team.rojoHolder = holder
+  return team
 }
 
 // The fp parameter (plugin v11): JSON { workspace: string[], workspaceCount, scripts }. Anything odd

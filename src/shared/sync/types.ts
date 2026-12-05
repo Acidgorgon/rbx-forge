@@ -133,6 +133,9 @@ export interface SyncConflictInfo {
   note?: string
   // 'duplicate': how many same-name siblings Studio has at instancePath.
   copies?: number
+  // Studio shows a copy this place already moved on from (BaseStore.superseded): an older window, a
+  // playtest copy, or another person's Rojo sending back an earlier edit (Team sync heals those itself).
+  stale?: boolean
 }
 
 // ---- Gate: whether Rojo may serve a place ----
@@ -202,7 +205,35 @@ export interface PlaceSyncStatus {
   // Forge Direct Sync metrics and native sourcemap output (populated when engine is 'forge-direct').
   pushStats?: PlacePushStats
   sourcemap?: SourcemapStats
+  // Plugin v18, Team Create only: who else is in this place, who holds Rojo's sync lock, and whether
+  // Team sync is sending this person's disk edits to Studio through the Forge Bridge (see StudioTeam).
+  team?: PlaceTeam
 }
+
+// Plugin v18: what a Team Create window reports with each poll. Rojo's Studio plugin lets one person
+// per Team Create place sync (ServerStorage.__Rojo_SessionLock, an ObjectValue naming that Player);
+// everyone else's Rojo is refused with "Could not sync because user 'X' is already syncing".
+export interface StudioTeam {
+  // The other people in the place right now (Roblox user names), at most TEAM_MAX.
+  others: string[]
+  // Another person holds Rojo's lock: their user name.
+  rojoHolder?: string
+  // This person's own Rojo holds the lock.
+  rojoMine?: boolean
+}
+
+export interface PlaceTeam extends StudioTeam {
+  // Team sync is on for this place: someone else's Rojo holds the lock, so Forge sends this person's
+  // disk edits to Studio itself (Forge Bridge pushes, as Forge Direct Sync does) until their own Rojo
+  // holds the lock again.
+  teamSync: boolean
+  // Team sync would be needed (someone else holds the lock) but the setting is off.
+  teamSyncOff?: boolean
+}
+
+export const TEAM_MAX = 16
+// Roblox user names: 3-20 letters, digits and underscores.
+export const ROBLOX_NAME_RE = /^[A-Za-z0-9_]{1,20}$/
 
 export const STUDIO_ONLY_MAX = 50
 
@@ -321,6 +352,9 @@ export const SYNC_ENGINE_SETTING = 'sync.engine' // 'forge' (default) | 'forge-d
 // is opt-in from Settings > Sync.
 export const DEFAULT_SYNC_ENGINE = 'forge' as const
 export const SYNC_GATE_SETTING = 'sync.gateRojo' // default true
+// Team sync (default true): in a Team Create place where someone else's Rojo holds the sync lock, Forge
+// sends this person's disk edits to Studio through the Forge Bridge, so two people can sync at once.
+export const SYNC_TEAM_SETTING = 'sync.teamSync'
 
 export function isForgeSyncEngine(e: unknown): e is 'forge-direct' | 'forge' {
   return e === 'forge-direct' || e === 'forge'

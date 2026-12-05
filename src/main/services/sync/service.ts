@@ -10,6 +10,8 @@ import { basename, dirname, join } from 'node:path'
 import type {
   DriftCause,
   GateState,
+  PlaceTeam,
+  StudioTeam,
   PlaceDrift,
   PlaceFingerprint,
   PlaceSyncStatus,
@@ -28,10 +30,10 @@ import type {
   UnlinkedPlace,
   WaitReason
 } from '../../../shared/sync/types.ts'
-import { DEFAULT_SYNC_ENGINE, DRIFT_FILES_MAX, isForgeSyncEngine, STUDIO_ONLY_MAX, SYNC_ENGINE_SETTING, SYNC_GATE_SETTING, UNSYNCED_REFS_MAX } from '../../../shared/sync/types.ts'
+import { DEFAULT_SYNC_ENGINE, DRIFT_FILES_MAX, isForgeSyncEngine, STUDIO_ONLY_MAX, SYNC_ENGINE_SETTING, SYNC_GATE_SETTING, SYNC_TEAM_SETTING, UNSYNCED_REFS_MAX } from '../../../shared/sync/types.ts'
 import type { SyncPollHint, SyncPollInfo, SyncPushAck, SyncPushBatch, SyncPushOp } from '../../../shared/sync/protocol.ts'
 import type { ForgeSyncSettings, SyncCommitResult } from '../../../shared/sync/api.ts'
-import { DIRECT_PUSH_PLUGIN_VERSION, PLUGIN_VERSION, SYNC_GATE_PLUGIN_VERSION } from '../../../shared/studio/plugin.ts'
+import { DIRECT_PUSH_PLUGIN_VERSION, PLUGIN_VERSION, SYNC_GATE_PLUGIN_VERSION, TEAM_SYNC_PLUGIN_VERSION } from '../../../shared/studio/plugin.ts'
 import { disableLegacyPlugins, findLegacyPlugins } from './legacy.ts'
 import { isLinkedKey, linkKey, matchPlace, PlaceLinks } from './links.ts'
 import { DirectPushEngine } from './push.ts'
@@ -339,7 +341,8 @@ export function engineSetting(settings: { get<T>(key: string, fallback: T): T })
   const engine = settings.get<string>(SYNC_ENGINE_SETTING, DEFAULT_SYNC_ENGINE)
   return {
     engine: engine === 'forge-direct' || engine === 'forge' || engine === 'project' || engine === 'off' ? engine : DEFAULT_SYNC_ENGINE,
-    gateRojo: settings.get<boolean>(SYNC_GATE_SETTING, true) !== false
+    gateRojo: settings.get<boolean>(SYNC_GATE_SETTING, true) !== false,
+    teamSync: settings.get<boolean>(SYNC_TEAM_SETTING, true) !== false
   }
 }
 
@@ -436,6 +439,14 @@ export class SyncService {
   private pushScanned = new Map<string, 'clear' | 'held'>()
   private sourcemapWatcher: SourcemapWatcher | null = null
   private pushEngine: DirectPushEngine | null = null
+  // Plugin v18 (Team Create): what each linked place's window last said about the others in the place
+  // and Rojo's sync lock (placeKey -> team).
+  private teams = new Map<string, { team: StudioTeam; at: number }>()
+  // Team sync: places someone else's Rojo syncs (it holds __Rojo_SessionLock, so this person's Rojo is
+  // refused). Forge pushes this person's disk edits to them through the Forge Bridge, as Forge Direct
+  // Sync does, until their own Rojo holds the lock again. Kept when the other person stops: their Rojo
+  // let go, but this person's Rojo is still not connected.
+  private teamDirect = new Set<string>()
 
   constructor(deps: SyncServiceDeps) {
     this.deps = deps
@@ -456,6 +467,65 @@ export class SyncService {
     return this.settings().engine === 'forge-direct'
   }
 
+  // Disk -> Studio for this place goes through the Forge Bridge (Forge Direct Sync, or Team sync).
+  private directFor(placeKey: string): boolean {
+    return this.directMode() || this.teamDirect.has(placeKey)
+  }
+
+  // Some place needs the push engine.
+  private anyDirect(): boolean {
+    return this.directMode() || this.teamDirect.size > 0
+  }
+
+  // Team sync applies in 'forge' mode only: Forge Direct Sync already pushes every place itself.
+  private teamSyncOn(): boolean {
+    const s = this.settings()
+    return s.engine === 'forge' && s.teamSync
+  }
+
+  // A plugin v18 poll from a linked place's window: who else is in the place and who holds Rojo's
+  // sync lock. Someone else holding it turns Team sync on for the place; this person's own Rojo holding
+  // it (they connected Rojo) turns it off again.
+  private noteTeam(placeKey: string, projectFile: string, info: SyncPollInfo): void {
+    if ((info.pluginVersion ?? 0) < TEAM_SYNC_PLUGIN_VERSION) return
+    const team = info.team
+    const before = this.teams.get(placeKey)?.team
+    if (team) this.teams.set(placeKey, { team, at: this.now() })
+    else this.teams.delete(placeKey)
+    let want = this.teamDirect.has(placeKey)
+    if (!this.teamSyncOn() || !team || team.rojoMine) want = false
+    else if (team.rojoHolder) want = true
+    if (want !== this.teamDirect.has(placeKey)) {
+      if (want) {
+        this.teamDirect.add(placeKey)
+        this.deps.log?.(`sync: ${team!.rojoHolder} syncs ${projectFile}'s place with Rojo, and Rojo lets one person per Team Create place sync: Forge sends your disk edits to Studio itself (Team sync) while your Rojo is not connected`)
+        // The session's check was taken for Rojo (no node list for pushes): Studio checks again.
+        if (this.liveSession(placeKey) && !this.pushEngine?.hasStudioSnapshot(placeKey)) this.recheck.add(projectFile)
+      } else {
+        this.teamDirect.delete(placeKey)
+        this.deps.log?.(
+          team?.rojoMine
+            ? `sync: your Rojo syncs ${projectFile}'s place now: Team sync stops, Rojo sends your disk edits to Studio`
+            : `sync: Team sync off for ${projectFile}'s place${!this.teamSyncOn() ? '' : ' (not in Team Create any more)'}`
+        )
+      }
+      void this.ensureDirectEngines().then(() => this.refresh())
+      return
+    }
+    if (JSON.stringify(before) !== JSON.stringify(team)) this.refresh()
+  }
+
+  // The team line of a place's status row (plugin v18, Team Create only).
+  private teamLine(placeKey: string): PlaceTeam | undefined {
+    const seen = this.teams.get(placeKey)
+    // Shown while that window still polls.
+    if (!seen || this.now() - seen.at > SEEN_MS) return undefined
+    const team = seen.team
+    const teamSync = this.teamDirect.has(placeKey)
+    const s = this.settings()
+    return { ...team, teamSync, ...(!teamSync && team.rojoHolder && s.engine === 'forge' && !s.teamSync ? { teamSyncOff: true } : {}) }
+  }
+
   // Forge Sync answers the plugin with 'forge-direct' or 'forge' and an engine wired in.
   active(): boolean {
     return !!this.deps.engine && !!this.deps.mapping && isForgeSyncEngine(this.settings().engine)
@@ -467,7 +537,7 @@ export class SyncService {
   // A plugin older than DIRECT_PUSH_PLUGIN_VERSION gets nothing (see plugin.ts): its push handling
   // dropped Studio edits made while a batch applied, or echoed the push back as Studio edits.
   private canDirectPush(placeKey: string): boolean {
-    if (!this.directMode() || !this.liveSession(placeKey)) return false
+    if (!this.directFor(placeKey) || !this.liveSession(placeKey)) return false
     const state = this.placeStates.get(placeKey)
     const v = state ? this.pluginVersionOf(state.place) : undefined
     if (v !== undefined && v < DIRECT_PUSH_PLUGIN_VERSION) return false
@@ -478,15 +548,20 @@ export class SyncService {
   }
 
   private async ensureDirectEngines(): Promise<void> {
-    if (this.closed || !this.directMode() || !this.deps.engine) {
+    if (this.closed || !this.anyDirect() || !this.deps.engine) {
       this.sourcemapWatcher?.close()
       this.sourcemapWatcher = null
       this.pushEngine?.close()
       this.pushEngine = null
       return
     }
+    // Team sync alone: Rojo's own sourcemap stays (rojo serve keeps running for the other places).
+    if (!this.directMode()) {
+      this.sourcemapWatcher?.close()
+      this.sourcemapWatcher = null
+    }
     let startedSourcemap = false
-    if (!this.sourcemapWatcher) {
+    if (this.directMode() && !this.sourcemapWatcher) {
       this.sourcemapWatcher = new SourcemapWatcher({
         root: this.root,
         onBuilt: () => this.refresh(),
@@ -508,6 +583,7 @@ export class SyncService {
       })
     }
     this.pushEngine.setPlaces(this.maps)
+    if (!this.sourcemapWatcher) return
     if (startedSourcemap) {
       await this.sourcemapWatcher.start().catch(() => undefined)
     } else {
@@ -666,9 +742,9 @@ export class SyncService {
   }
 
   private async pullPush(sessionToken: string): Promise<{ batch?: SyncPushBatch }> {
-    if (this.closed || !this.active() || !this.directMode() || !this.pushEngine) return {}
+    if (this.closed || !this.active() || !this.pushEngine) return {}
     const session = this.sessions.get(sessionToken)
-    if (!session || !session.ready) return {}
+    if (!session || !session.ready || !this.directFor(session.placeKey)) return {}
     const state = this.placeStates.get(session.placeKey)
     if (state) state.lastSeen = this.now()
     // A session whose snapshot could not push (gate held, Direct Sync switched on mid-session) scans the
@@ -690,9 +766,10 @@ export class SyncService {
   }
 
   private async pushAck(ack: SyncPushAck): Promise<SyncAnswer> {
-    if (this.closed || !this.active() || !this.directMode() || !this.pushEngine) return { ok: false, error: 'Forge Direct Sync is off' }
+    if (this.closed || !this.active() || !this.pushEngine) return { ok: false, error: 'Forge Direct Sync is off' }
     const session = this.sessions.get(ack.session)
     if (!session) return { ok: false, error: 'unknown session', resend: true }
+    if (!this.directFor(session.placeKey)) return { ok: false, error: 'Forge Direct Sync is off for this place' }
     const state = this.placeStates.get(session.placeKey)
     if (state) state.lastSeen = this.now()
     const { entries, appliedOps } = this.pushEngine.ackBatchWithOps(session.placeKey, ack)
@@ -768,6 +845,7 @@ export class SyncService {
     const now = this.now()
     const key = this.windowKey(info)
     if (info.probe) this.windowSeen.set(info.probe, now)
+    this.noteTeam(match.placeKey, match.projectFile, info)
     // Another live window holds this place's session: asking this one to check again would take the
     // session away from it (the two windows would take turns forever).
     if (this.heldByOtherWindow(match.placeKey, info.probe)) return null
@@ -778,7 +856,7 @@ export class SyncService {
       return { resync: true }
     }
     if (info.session && this.sessions.has(info.session)) {
-      if (this.directMode() && this.pushEngine?.hasPending(match.placeKey)) {
+      if (this.directFor(match.placeKey) && this.pushEngine?.hasPending(match.placeKey)) {
         if (now - (this.pushNudgeAt.get(key) ?? 0) >= PUSH_NUDGE_COOLDOWN_MS) {
           this.pushNudgeAt.set(key, now)
           return { pushPending: true }
@@ -938,7 +1016,7 @@ export class SyncService {
           this.noCheck.delete(state.projectFile)
           state.counts = {}
           state.snapshotRefs = []
-          state.snapshotNodes = this.directMode() ? [] : undefined
+          state.snapshotNodes = this.directFor(session.placeKey) ? [] : undefined
           await engine.beginSnapshot(session.placeKey, state.place, state.projectFile)
           this.refresh()
         }
@@ -972,7 +1050,7 @@ export class SyncService {
           const collectedNodes = state.snapshotNodes
           state.snapshotNodes = undefined
           await this.record(session.placeKey, entries)
-          if (this.directMode() && this.pushEngine) {
+          if (this.directFor(session.placeKey) && this.pushEngine) {
             const map = this.maps.find((m) => m.projectFile === state.projectFile)
             if (map && collectedNodes) this.pushEngine.recordStudioSnapshot(session.placeKey, map, collectedNodes)
           }
@@ -1039,12 +1117,31 @@ export class SyncService {
       const entries = changes.length ? await this.serial(() => this.deps.engine!.applyChanges(session.placeKey, changes)) : []
       this.checkTree()
       await this.record(session.placeKey, entries, true)
+      if (entries.some((e) => e.action === 'conflict')) await this.healTeamEchoes(session.placeKey)
       this.refresh()
       return { ok: true }
     } catch (e) {
       this.deps.log?.(`sync: changes failed: ${(e as Error).message}`, 'stderr')
       return { ok: false, error: (e as Error).message, resend: true }
     }
+  }
+
+  // Team sync: the other person's Rojo writes every edit Forge pushed back into Studio once their Forge
+  // has put it on their disk. When this person saved the same file again in between, that echo is an
+  // older copy than the one Forge just pushed: the engine holds it (stale, never written to disk) and
+  // here the disk copy is simply pushed again, so the newer edit wins without a conflict to click.
+  private async healTeamEchoes(placeKey: string): Promise<void> {
+    const engine = this.deps.engine
+    if (!engine || !this.teamDirect.has(placeKey) || !this.canDirectPush(placeKey)) return
+    const stale = engine.conflicts().filter((c) => c.placeKey === placeKey && c.stale && c.reason === 'both-changed')
+    if (!stale.length) return
+    const holder = this.teams.get(placeKey)?.team.rojoHolder
+    for (const c of stale) {
+      await this.serial(() => engine.resolve(placeKey, c.file, 'disk'))
+      if (await this.onDisk(c.file)) this.pushEngine?.forgetStudio(placeKey, c.file)
+      this.deps.log?.(`sync: ${c.file}: ${holder ? `${holder}'s Rojo` : 'Studio'} sent back an older copy than the one you just saved (Team sync echo): your disk copy was sent to Studio again`)
+    }
+    await this.syncDirectPush(placeKey)
   }
 
   // ---- UI actions ----
@@ -1362,7 +1459,8 @@ export class SyncService {
     for (const state of this.placeStates.values()) {
       const viaBridge = (!!studio?.connected && this.isStudioPlace(studio, state.place)) || this.windowsFor(state.projectFile).some((w) => this.isStudioPlace(w, state.place))
       const pluginVersion = this.pluginVersionOf(state.place)
-      const pushStats = this.directMode() ? this.pushEngine?.stats(state.placeKey) : undefined
+      const pushStats = this.directFor(state.placeKey) ? this.pushEngine?.stats(state.placeKey) : undefined
+      const team = this.teamLine(state.placeKey)
       const sourcemap = this.directMode() ? this.sourcemapWatcher?.lastStats(state.projectFile) : undefined
       out.push({
         placeKey: state.placeKey,
@@ -1380,7 +1478,8 @@ export class SyncService {
         ...this.leftLine(state),
         ...(state.lastSnapshot && state.missingRoots.length ? { missingRoots: state.missingRoots.map((r) => r.join('.')) } : {}),
         ...(pushStats ? { pushStats } : {}),
-        ...(sourcemap ? { sourcemap } : {})
+        ...(sourcemap ? { sourcemap } : {}),
+        ...(team ? { team } : {})
       })
     }
     // Places no Studio session has opened yet ('waiting' for one with Forge Sync gating rojo).
@@ -1434,7 +1533,7 @@ export class SyncService {
     if (!live) {
       cause = 'not-syncing'
       fix = windows.some((w) => w.syncSession !== undefined) ? 'recheck' : 'restart-studio'
-    } else if (this.directMode()) {
+    } else if (this.directFor(p.placeKey)) {
       return undefined
     } else if (p.rojo === 'stopped') {
       cause = 'rojo-stopped'

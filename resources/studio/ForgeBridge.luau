@@ -2749,7 +2749,10 @@ task.spawn(function()
 		-- v12: this window's sync state, so Forge can ask for a fresh check (see the header).
 		local sentSession = sync.session or ""
 		query ..= "&sync=" .. HttpService:UrlEncode(sentSession) .. "&probe=" .. SYNC_PROBE
-		query ..= teamQuery()
+		-- v18: the edit DataModel only (a playtest copy has its own players, or none).
+		if isEditMode() then
+			query ..= teamQuery()
+		end
 		if game.PlaceId == 0 then
 			local link = nil
 			pcall(function()

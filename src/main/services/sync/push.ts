@@ -100,6 +100,10 @@ export interface DirectPushOptions {
   now?: () => number
   canPushPlace: (placeKey: string) => boolean
   canDeletePlace?: (placeKey: string) => boolean
+  // A file Studio and the disk once agreed on (it has a sync base for the place). A delete is only
+  // pushed for such a file: an instance Studio has that never had a file (a teammate's Part under an
+  // $ignoreUnknownInstances root, which Forge leaves in Studio) is not Forge's to remove.
+  hasBase?: (placeKey: string, file: string) => Promise<boolean>
   isFileConflicted: (placeKey: string, file: string) => boolean
   onEntries?: (placeKey: string, entries: SyncEntry[]) => void
   onQueued?: (placeKey: string) => void
@@ -459,6 +463,7 @@ export class DirectPushEngine {
       if (snap.hashes.has(rel)) continue
       if (!this.canDelete(placeKey)) continue
       if (this.opts.isFileConflicted(placeKey, rel)) continue
+      if (this.opts.hasBase && !PACKAGES_PATH_RE.test(rel) && !(await this.opts.hasBase(placeKey, rel))) continue
       const instPath = prevPaths.get(rel) ?? instancePathForPush(map, rel)
       if (!instPath || instPath.length < 2) continue
       if (diskInstanceKeys.has(instPath.join('\u0000'))) {

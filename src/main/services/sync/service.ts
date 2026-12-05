@@ -74,6 +74,7 @@ export interface SyncEngineLike {
   // Saves Studio's copies of held conflicts and Studio-only scripts before Serve anyway.
   backupStudio?(placeKey: string): Promise<{ dir: string; files: string[] }>
   recordDirectPush?(placeKey: string, ops: SyncPushOp[]): Promise<void>
+  hasBase?(placeKey: string, file: string): Promise<boolean>
   // How many files the place's Studio is behind the disk (engine.ts drift), null without a base.
   drift?(projectFile: string, placeKey: string): Promise<{ behind: number; files: { file: string; mtime: number }[]; deleted?: string[] } | null>
 }
@@ -259,6 +260,10 @@ export const PENDING_CACHE_MS = 5000
 export const OUTLINE_MAX = 3000
 export const TREE_THROTTLE_MS = 1000
 const SEEN_MS = 60_000
+// Team sync echoes (healTeamEchoes): how long after a push an echo of the copy before it is taken for
+// one, and how many a minute per file are settled without asking.
+const ECHO_WINDOW_MS = 30_000
+const ECHO_HEALS_MAX = 3
 // A snapshot that stops arriving (Studio closed or crashed mid-send) releases the rojo hold after this.
 export const SNAPSHOT_STALE_MS = 30_000
 // A linked session whose Studio stopped talking to Forge (no sync request, no bridge poll) for this
@@ -447,6 +452,9 @@ export class SyncService {
   // Sync does, until their own Rojo holds the lock again. Kept when the other person stops: their Rojo
   // let go, but this person's Rojo is still not connected.
   private teamDirect = new Set<string>()
+  // Team sync echoes: when Forge's last push of each file was settled, and when echoes were healed.
+  private pushedAt = new Map<string, number>()
+  private echoHeals = new Map<string, number[]>()
 
   constructor(deps: SyncServiceDeps) {
     this.deps = deps
@@ -469,12 +477,20 @@ export class SyncService {
 
   // Disk -> Studio for this place goes through the Forge Bridge (Forge Direct Sync, or Team sync).
   private directFor(placeKey: string): boolean {
-    return this.directMode() || this.teamDirect.has(placeKey)
+    return this.directMode() || (this.teamDirect.has(placeKey) && this.teamSyncOn())
   }
 
   // Some place needs the push engine.
   private anyDirect(): boolean {
-    return this.directMode() || this.teamDirect.size > 0
+    return this.directMode() || (this.teamDirect.size > 0 && this.teamSyncOn())
+  }
+
+  // Team sync ends for a place: the push engine forgets what it knew of that Studio, so pushes never
+  // resume from an old picture of it (Team sync on again checks Studio first).
+  private endTeamSync(placeKey: string): void {
+    this.teams.delete(placeKey)
+    if (!this.teamDirect.delete(placeKey)) return
+    if (!this.directMode()) this.pushEngine?.unbindPlace(placeKey)
   }
 
   // Team sync applies in 'forge' mode only: Forge Direct Sync already pushes every place itself.
@@ -488,31 +504,36 @@ export class SyncService {
   // it (they connected Rojo) turns it off again.
   private noteTeam(placeKey: string, projectFile: string, info: SyncPollInfo): void {
     if ((info.pluginVersion ?? 0) < TEAM_SYNC_PLUGIN_VERSION) return
+    // Only the edit window that holds this place's live session speaks for it: a playtest copy (its own
+    // plugin run, no Team Create players) or a second window of the place would turn Team sync off and
+    // on again with every poll.
+    const session = info.session ? this.sessions.get(info.session) : undefined
+    if (!session || session.placeKey !== placeKey || !session.ready) return
     const team = info.team
     const before = this.teams.get(placeKey)?.team
     if (team) this.teams.set(placeKey, { team, at: this.now() })
     else this.teams.delete(placeKey)
-    let want = this.teamDirect.has(placeKey)
+    const on = this.teamDirect.has(placeKey)
+    let want = on
     if (!this.teamSyncOn() || !team || team.rojoMine) want = false
     else if (team.rojoHolder) want = true
-    if (want !== this.teamDirect.has(placeKey)) {
-      if (want) {
-        this.teamDirect.add(placeKey)
-        this.deps.log?.(`sync: ${team!.rojoHolder} syncs ${projectFile}'s place with Rojo, and Rojo lets one person per Team Create place sync: Forge sends your disk edits to Studio itself (Team sync) while your Rojo is not connected`)
-        // The session's check was taken for Rojo (no node list for pushes): Studio checks again.
-        if (this.liveSession(placeKey) && !this.pushEngine?.hasStudioSnapshot(placeKey)) this.recheck.add(projectFile)
-      } else {
-        this.teamDirect.delete(placeKey)
-        this.deps.log?.(
-          team?.rojoMine
-            ? `sync: your Rojo syncs ${projectFile}'s place now: Team sync stops, Rojo sends your disk edits to Studio`
-            : `sync: Team sync off for ${projectFile}'s place${!this.teamSyncOn() ? '' : ' (not in Team Create any more)'}`
-        )
-      }
-      void this.ensureDirectEngines().then(() => this.refresh())
+    if (want === on) {
+      if (JSON.stringify(before) !== JSON.stringify(team)) this.refresh()
       return
     }
-    if (JSON.stringify(before) !== JSON.stringify(team)) this.refresh()
+    if (want) {
+      this.teamDirect.add(placeKey)
+      this.deps.log?.(`sync: ${team!.rojoHolder} syncs ${projectFile}'s place with Rojo, and Rojo lets one person per Team Create place sync: Forge sends your disk edits to Studio itself (Team sync) while your Rojo is not connected`)
+      // Whatever the push engine knew of this Studio is from before: Studio checks again first, and
+      // nothing is pushed until that snapshot is recorded (pullPush asks for it too).
+      if (!this.directMode()) this.pushEngine?.unbindPlace(placeKey)
+      this.recheck.add(projectFile)
+    } else {
+      this.teamDirect.delete(placeKey)
+      if (!this.directMode()) this.pushEngine?.unbindPlace(placeKey)
+      this.deps.log?.(team?.rojoMine ? `sync: your Rojo syncs ${projectFile}'s place now: Team sync stops, Rojo sends your disk edits to Studio` : `sync: Team sync off for ${projectFile}'s place`)
+    }
+    void this.ensureDirectEngines().then(() => this.refresh())
   }
 
   // The team line of a place's status row (plugin v18, Team Create only).
@@ -577,6 +598,7 @@ export class SyncService {
         canPushPlace: (pk) => this.canDirectPush(pk),
         canDeletePlace: (pk) => this.canDirectPush(pk) && this.gate(pk) === 'clear',
         isFileConflicted: (pk, file) => this.conflictsFor(pk).some((c) => c.file === file),
+        ...(this.deps.engine.hasBase ? { hasBase: (pk: string, file: string) => this.deps.engine!.hasBase!(pk, file) } : {}),
         onEntries: (pk, entries) => void this.recordDirectPush(pk, entries),
         onQueued: (pk) => this.notifyPushPending(pk),
         onChange: () => this.refresh()
@@ -592,6 +614,7 @@ export class SyncService {
   }
 
   async onSettingsChanged(): Promise<void> {
+    if (!this.teamSyncOn()) for (const pk of [...this.teamDirect]) this.endTeamSync(pk)
     await this.ensureDirectEngines()
     this.refresh()
   }
@@ -681,6 +704,7 @@ export class SyncService {
     for (const [token, s] of this.sessions) if (s.placeKey === placeKey) this.sessions.delete(token)
     this.placeStates.delete(placeKey)
     this.pushEngine?.unbindPlace(placeKey)
+    this.endTeamSync(placeKey)
     this.deps.log?.(`sync: stopped syncing ${placeKey}: ${why}`)
     void this.serial(async () => this.deps.engine?.endSession?.(placeKey))
   }
@@ -699,13 +723,15 @@ export class SyncService {
       if (![...this.sessions.values()].some((x) => x.placeKey === state.placeKey)) continue
       for (const [token, s] of this.sessions) if (s.placeKey === state.placeKey) this.sessions.delete(token)
       this.pushEngine?.unbindPlace(state.placeKey)
+      this.endTeamSync(state.placeKey)
       this.deps.log?.(`sync: Studio session for ${state.projectFile} (${state.placeKey}) ended: no word from Studio for ${Math.round(SESSION_EXPIRE_MS / 1000)} s`)
       void this.serial(async () => this.deps.engine?.endSession?.(state.placeKey))
       changed = true
     }
     for (const [id, u] of this.unlinked) if (now - u.lastSeen > UNLINKED_SHOW_MS) this.unlinked.delete(id)
     for (const token of this.pushScanned.keys()) if (!this.sessions.has(token)) this.pushScanned.delete(token)
-    for (const m of [this.configSeen, this.resyncAt, this.windowSeen, this.pushNudgeAt]) for (const [k, at] of m) if (now - at > 10 * 60_000) m.delete(k)
+    for (const m of [this.configSeen, this.resyncAt, this.windowSeen, this.pushNudgeAt, this.pushedAt]) for (const [k, at] of m) if (now - at > 10 * 60_000) m.delete(k)
+    for (const [k, list] of this.echoHeals) if (list.every((t) => now - t > 60_000)) this.echoHeals.delete(k)
     // Gates also follow the bridge's view of Studio (plugin version, unlinked places going away).
     if (this.pushGates() || changed) this.refresh()
   }
@@ -761,6 +787,8 @@ export class SyncService {
       this.pushScanned.set(sessionToken, this.gate(session.placeKey) === 'clear' ? 'clear' : 'held')
       await this.syncDirectPush(session.placeKey)
     }
+    // The engine can go away during the scan (Team sync ended): nothing to hand out then.
+    if (!this.pushEngine || !this.directFor(session.placeKey)) return {}
     const batch = this.pushEngine.pullNextBatch(session.placeKey)
     return batch ? { batch } : {}
   }
@@ -769,10 +797,13 @@ export class SyncService {
     if (this.closed || !this.active() || !this.pushEngine) return { ok: false, error: 'Forge Direct Sync is off' }
     const session = this.sessions.get(ack.session)
     if (!session) return { ok: false, error: 'unknown session', resend: true }
-    if (!this.directFor(session.placeKey)) return { ok: false, error: 'Forge Direct Sync is off for this place' }
+    // Settled even when Team sync just ended for the place: Studio already applied the batch, and its
+    // base must record that.
+    const pushEngine = this.pushEngine
     const state = this.placeStates.get(session.placeKey)
     if (state) state.lastSeen = this.now()
-    const { entries, appliedOps } = this.pushEngine.ackBatchWithOps(session.placeKey, ack)
+    const { entries, appliedOps } = pushEngine.ackBatchWithOps(session.placeKey, ack)
+    for (const op of appliedOps) if ('file' in op && op.file) this.pushedAt.set(`${session.placeKey}\u0000${op.file}`, this.now())
     if (appliedOps.length && this.deps.engine?.recordDirectPush) {
       await this.serial(() => this.deps.engine!.recordDirectPush!(session.placeKey, appliedOps))
       this.checkTree()
@@ -783,7 +814,7 @@ export class SyncService {
     if (ack.errors?.length) {
       this.deps.log?.(`sync: Direct Sync error in Studio: ${ack.errors[0].path.join('.')}: ${ack.errors[0].message}`, 'stderr')
     }
-    if (!this.pushEngine.hasPending(session.placeKey)) {
+    if (!this.pushEngine?.hasPending(session.placeKey)) {
       if (session.probe) this.pushNudgeAt.delete(`probe:${session.probe}`)
       if (state) {
         this.pushNudgeAt.delete(this.windowKey({ placeId: state.place.placeId, place: state.place.name }))
@@ -1053,6 +1084,11 @@ export class SyncService {
           if (this.directFor(session.placeKey) && this.pushEngine) {
             const map = this.maps.find((m) => m.projectFile === state.projectFile)
             if (map && collectedNodes) this.pushEngine.recordStudioSnapshot(session.placeKey, map, collectedNodes)
+            else if (!collectedNodes) {
+              // Team sync started while this check was under way: it carried no node list for pushes.
+              this.pushEngine.unbindPlace(session.placeKey)
+              this.recheck.add(state.projectFile)
+            }
           }
           const conflicts = engine.conflicts().filter((c) => c.placeKey === session.placeKey).length
           const after = this.gate(session.placeKey)
@@ -1117,7 +1153,8 @@ export class SyncService {
       const entries = changes.length ? await this.serial(() => this.deps.engine!.applyChanges(session.placeKey, changes)) : []
       this.checkTree()
       await this.record(session.placeKey, entries, true)
-      if (entries.some((e) => e.action === 'conflict')) await this.healTeamEchoes(session.placeKey)
+      const held = entries.filter((e) => e.action === 'conflict').map((e) => e.file)
+      if (held.length) await this.healTeamEchoes(session.placeKey, new Set(held)).catch(() => undefined)
       this.refresh()
       return { ok: true }
     } catch (e) {
@@ -1127,21 +1164,43 @@ export class SyncService {
   }
 
   // Team sync: the other person's Rojo writes every edit Forge pushed back into Studio once their Forge
-  // has put it on their disk. When this person saved the same file again in between, that echo is an
-  // older copy than the one Forge just pushed: the engine holds it (stale, never written to disk) and
-  // here the disk copy is simply pushed again, so the newer edit wins without a conflict to click.
-  private async healTeamEchoes(placeKey: string): Promise<void> {
+  // has put it on their disk. When this person saved the same file again in between, that echo is the
+  // copy the file had just before Forge's latest push: the engine holds it (stale, never written to
+  // disk) and here the disk copy is pushed again, so the newer edit wins without a conflict to click.
+  // Only for files in this change batch, only that exact copy (conflict.echo), only within
+  // ECHO_WINDOW_MS of Forge's push of the file, and at most ECHO_HEALS_MAX times a minute per file: an
+  // older copy brought back any other way (a revert, an undo later on) stays a conflict for the user.
+  private async healTeamEchoes(placeKey: string, files: Set<string>): Promise<void> {
     const engine = this.deps.engine
     if (!engine || !this.teamDirect.has(placeKey) || !this.canDirectPush(placeKey)) return
-    const stale = engine.conflicts().filter((c) => c.placeKey === placeKey && c.stale && c.reason === 'both-changed')
-    if (!stale.length) return
+    const now = this.now()
     const holder = this.teams.get(placeKey)?.team.rojoHolder
-    for (const c of stale) {
-      await this.serial(() => engine.resolve(placeKey, c.file, 'disk'))
-      if (await this.onDisk(c.file)) this.pushEngine?.forgetStudio(placeKey, c.file)
-      this.deps.log?.(`sync: ${c.file}: ${holder ? `${holder}'s Rojo` : 'Studio'} sent back an older copy than the one you just saved (Team sync echo): your disk copy was sent to Studio again`)
+    let healed = false
+    for (const c of engine.conflicts()) {
+      if (c.placeKey !== placeKey || !files.has(c.file) || !c.echo || c.reason !== 'both-changed') continue
+      const key = `${placeKey}\u0000${c.file}`
+      const pushedAt = this.pushedAt.get(key)
+      if (!pushedAt || now - pushedAt > ECHO_WINDOW_MS) continue
+      const heals = (this.echoHeals.get(key) ?? []).filter((t) => now - t < 60_000)
+      if (heals.length >= ECHO_HEALS_MAX) continue
+      try {
+        const done = await this.serial(async () => {
+          // Still held as that echo (the user may have resolved it meanwhile).
+          const still = engine.conflicts().find((x) => x.placeKey === placeKey && x.file === c.file)
+          if (!still?.echo) return false
+          await engine.resolve(placeKey, c.file, 'disk')
+          return true
+        })
+        if (!done) continue
+        this.echoHeals.set(key, [...heals, now])
+        if (await this.onDisk(c.file)) this.pushEngine?.forgetStudio(placeKey, c.file)
+        healed = true
+        this.deps.log?.(`sync: ${c.file}: ${holder ? `${holder}'s Rojo` : 'Studio'} sent back the copy from before your last save (Team sync echo): your disk copy was sent to Studio again`)
+      } catch (e) {
+        this.deps.log?.(`sync: ${c.file}: could not settle a Team sync echo: ${(e as Error).message}`, 'stderr')
+      }
     }
-    await this.syncDirectPush(placeKey)
+    if (healed) await this.syncDirectPush(placeKey).catch(() => undefined)
   }
 
   // ---- UI actions ----

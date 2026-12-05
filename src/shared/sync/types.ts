@@ -136,6 +136,9 @@ export interface SyncConflictInfo {
   // Studio shows a copy this place already moved on from (BaseStore.superseded): an older window, a
   // playtest copy, or another person's Rojo sending back an earlier edit (Team sync heals those itself).
   stale?: boolean
+  // Stale, and exactly the copy the file had before Forge's latest push of it (that push is still the
+  // base): what another person's Rojo writes back when it echoes the push before.
+  echo?: boolean
 }
 
 // ---- Gate: whether Rojo may serve a place ----
@@ -232,7 +235,7 @@ export interface PlaceTeam extends StudioTeam {
 }
 
 export const TEAM_MAX = 16
-// Roblox user names: 3-20 letters, digits and underscores.
+// Roblox user names: letters, digits and underscores, at most 20 (lenient on the low end).
 export const ROBLOX_NAME_RE = /^[A-Za-z0-9_]{1,20}$/
 
 export const STUDIO_ONLY_MAX = 50

@@ -57,20 +57,24 @@ test('plugin template reports Team Create members and the Rojo lock with each po
 
 interface Env {
   root: string
+  // Moves Forge's clock (the echo window) forward.
+  skew: { ms: number }
   service: SyncService
   base: string
   settings: Map<string, unknown>
   close: () => Promise<void>
 }
 
-async function env(): Promise<Env> {
+async function env(opts: { ignoreUnknown?: boolean } = {}): Promise<Env> {
   const root = mkdtempSync(join(tmpdir(), 'forge-team-'))
   dirs.push(root)
-  put(root, 'default.project.json', JSON.stringify({ name: NAME, servePlaceIds: [PLACE], tree: { $className: 'DataModel', ReplicatedStorage: { Shared: { $path: 'src/shared' } } } }))
+  put(root, 'default.project.json', JSON.stringify({ name: NAME, servePlaceIds: [PLACE], tree: { $className: 'DataModel', ReplicatedStorage: { Shared: { $path: 'src/shared', ...(opts.ignoreUnknown ? { $ignoreUnknownInstances: true } : {}) } } } }))
   put(root, 'src/shared/Same.luau', 'return "v1"\n')
   const settings = new Map<string, unknown>()
+  const skew = { ms: 0 }
   const service = new SyncService({
     root,
+    now: () => Date.now() + skew.ms,
     engine: new SyncEngine({ root }),
     mapping: { loadPlaces, placeFor },
     // 'forge' (Rojo) engine: the default.
@@ -85,6 +89,7 @@ async function env(): Promise<Env> {
   await bridge.start()
   return {
     root,
+    skew,
     service,
     settings,
     base: `http://127.0.0.1:${bridge.port}/forge-bridge`,
@@ -228,6 +233,110 @@ test('Team sync off in Settings, or an older plugin: nothing is pushed, and the 
     // Forge Direct Sync already pushes everything: Team sync does not apply.
     place = (await e.service.status()).places.find((p) => p.projectFile === 'default.project.json')!
     assert.notEqual(place.team?.teamSync, true)
+  } finally {
+    await e.close()
+  }
+})
+
+// Team sync on for the place (someone else's Rojo holds the lock) and Studio re-checked: the session.
+async function teamOn(e: Env, probe: string, nodes: unknown[]): Promise<string> {
+  const first = await check(e, probe, nodes)
+  assert.equal((await poll(e, first, probe, HOLDER)).resync, true)
+  return check(e, probe, nodes)
+}
+
+test('Team sync never deletes a teammate\'s Studio-only instance under an $ignoreUnknownInstances root', async () => {
+  const e = await env({ ignoreUnknown: true })
+  try {
+    const probe = 'probe-team-0004'
+    const part = { id: 'p1', path: ['ReplicatedStorage', 'Shared', 'BobsPart'], className: 'Part', properties: {} }
+    const session = await teamOn(e, probe, [ROOT_NODE, SAME_NODE, part])
+    await rescan(e)
+    const got = await pull(e, session)
+    assert.ok(!got.batch?.ops.some((o) => o.kind === 'delete'), `no delete: ${JSON.stringify(got.batch?.ops)}`)
+  } finally {
+    await e.close()
+  }
+})
+
+test('Team sync: a file deleted on disk after it synced is deleted in Studio', async () => {
+  const e = await env()
+  try {
+    const probe = 'probe-team-0005'
+    const session = await teamOn(e, probe, [ROOT_NODE, SAME_NODE])
+    rmSync(join(e.root, 'src/shared/Same.luau'))
+    await rescan(e)
+    const got = await pull(e, session)
+    assert.ok(got.batch?.ops.some((o) => o.kind === 'delete' && o.file === 'src/shared/Same.luau'), JSON.stringify(got.batch?.ops))
+  } finally {
+    await e.close()
+  }
+})
+
+test('Team sync: engine off and back on (or the setting) never pushes from an old picture of Studio', async () => {
+  const e = await env()
+  try {
+    const probe = 'probe-team-0006'
+    let session = await teamOn(e, probe, [ROOT_NODE, SAME_NODE])
+    for (const [key, off, on] of [['sync.engine', 'off', 'forge'], [SYNC_TEAM_SETTING, false, true]] as const) {
+      e.settings.set(key, off)
+      await e.service.onSettingsChanged()
+      // While off, a teammate changes Same in Studio and this person edits it on disk.
+      put(e.root, 'src/shared/Same.luau', `return "mine while ${String(off)}"\n`)
+      e.settings.set(key, on)
+      await e.service.onSettingsChanged()
+      await poll(e, session, probe, HOLDER)
+      await rescan(e)
+      assert.deepEqual(await pull(e, session), {}, 'nothing pushed before Studio checks again')
+      // Studio's fresh check sees the teammate's edit: held, never overwritten.
+      session = await check(e, probe, [ROOT_NODE, { ...SAME_NODE, source: `return "teammate while ${String(off)}"\n` }])
+      await poll(e, session, probe, HOLDER)
+      await rescan(e)
+      const got = await pull(e, session)
+      assert.ok(!scriptSource(got.batch), `the teammate's edit is not overwritten: ${JSON.stringify(got.batch?.ops)}`)
+      assert.ok(e.service.conflicts().some((c) => c.file === 'src/shared/Same.luau'))
+      await e.service.resolve(String(PLACE), 'src/shared/Same.luau', 'studio')
+    }
+  } finally {
+    await e.close()
+  }
+})
+
+test('Team sync: polls from a playtest copy or another window do not switch it', async () => {
+  const e = await env()
+  try {
+    const probe = 'probe-team-0007'
+    const session = await teamOn(e, probe, [ROOT_NODE, SAME_NODE])
+    // A Run-mode copy (own run id, no session, no Team Create players).
+    await poll(e, '', 'probe-team-play1', '')
+    await poll(e, '', 'probe-team-play1', '&tc=1&tm=AcidgorgonQ')
+    put(e.root, 'src/shared/Mine.luau', 'return "mine"\n')
+    await rescan(e)
+    const got = await pull(e, session)
+    assert.equal(got.batch?.ops.find((o) => o.kind === 'upsert-script')?.file, 'src/shared/Mine.luau')
+    const place = (await e.service.status()).places.find((p) => p.projectFile === 'default.project.json')!
+    assert.equal(place.team?.teamSync, true)
+    assert.deepEqual(place.team?.others, ['Jarlespa02', 'DaniDuveeet'])
+  } finally {
+    await e.close()
+  }
+})
+
+test('Team sync: an older copy brought back later (a revert, not an echo) stays a conflict', async () => {
+  const e = await env()
+  try {
+    const probe = 'probe-team-0008'
+    const session = await teamOn(e, probe, [ROOT_NODE, SAME_NODE])
+    put(e.root, 'src/shared/Same.luau', 'return "v2"\n')
+    await rescan(e)
+    const got = await pull(e, session)
+    await ack(e, session, got.batch!.batchId, ['src/shared/Same.luau'])
+    e.skew.ms = 5 * 60_000
+    // Minutes later Studio has v1 again (someone reverted it on purpose).
+    await poll(e, session, probe, HOLDER)
+    assert.deepEqual(await changes(e, session, [{ kind: 'source', node: { ...SAME_NODE, source: 'return "v1"\n' } }]), { ok: true })
+    assert.equal(read(e.root, 'src/shared/Same.luau'), 'return "v2"\n')
+    assert.ok(e.service.conflicts().some((c) => c.file === 'src/shared/Same.luau'), 'held for the user, not healed')
   } finally {
     await e.close()
   }

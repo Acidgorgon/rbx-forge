@@ -8,7 +8,7 @@
 // sync session with its window, or its rojo not serving / not connected) is a callout at the top with
 // the fix (Link, Check now, Start Rojo).
 import { useEffect, useState } from 'react'
-import type { GateState, PlaceDrift, PlaceInfo, PlaceSyncStatus, SyncAction, SyncEntry, SyncRef, SyncStatus, UnlinkedPlace } from '@shared/types'
+import type { GateState, PlaceDrift, PlaceInfo, PlaceSyncStatus, PlaceTeam, SyncAction, SyncEntry, SyncRef, SyncStatus, UnlinkedPlace } from '@shared/types'
 import { isForgeSyncEngine } from '@shared/sync/types'
 import { collisionLabels } from '@shared/sync/labels'
 import { useStorePick, useActions } from '../store'
@@ -325,14 +325,15 @@ export function ForgeSyncSection({ status, setStatus }: { status: SyncStatus | n
               {countsText(p)}
               {p.lastSnapshot ? ` · checked ${ago(p.lastSnapshot)}` : ''}
               {!directMode && p.rojo === 'stopped' ? ' · rojo not serving it' : ''}
-              {directMode && p.pushStats ? ` · pushed ${p.pushStats.pushed}${p.pushStats.pending ? ` (${p.pushStats.pending} queued)` : ''}` : ''}
+              {(directMode || p.team?.teamSync) && p.pushStats ? ` · pushed ${p.pushStats.pushed}${p.pushStats.pending ? ` (${p.pushStats.pending} queued)` : ''}` : ''}
               {directMode && p.sourcemap ? ` · ${p.sourcemap.path} (${p.sourcemap.nodes})` : ''}
             </div>
             {!directMode && (() => {
               const serve = rojoPlaces.find((x) => x.file === p.projectFile)
               return serve?.error && serve.state !== 'serving' ? <div className="fs-sub note" style={{ color: 'var(--warn)' }} title={serve.error}>rojo {serve.state === 'gave-up' ? 'gave up' : serve.state}: {serve.error}</div> : null
             })()}
-            {directMode && p.pushStats?.lastError && (
+            {p.team && <TeamLine team={p.team} />}
+            {(directMode || p.team?.teamSync) && p.pushStats?.lastError && (
               <div className="fs-sub note" style={{ color: 'var(--warn)' }} title={p.pushStats.lastError}>
                 direct push error: {p.pushStats.lastError}
               </div>
@@ -520,6 +521,23 @@ function RecentRow({ entry, onOpen }: { entry: SyncEntry; onOpen: () => void }) 
       <span className="ellipsis fs-name">{entry.instancePath.at(-1) ?? basename(entry.file)}</span>
       <span className="grow ellipsis faint fs-parent">{entry.instancePath.slice(-3, -1).join('.')}</span>
       <span className="sub">{ago(entry.at)}</span>
+    </div>
+  )
+}
+
+// Plugin v18, Team Create only: who else is in the place, who syncs it with Rojo, and Team sync.
+function TeamLine({ team }: { team: PlaceTeam }) {
+  const others = team.others.length ? `with ${team.others.join(', ')}` : 'nobody else in the place'
+  const rojo = team.rojoMine ? 'your Rojo syncs it' : team.rojoHolder ? `${team.rojoHolder} syncs it with Rojo` : 'nobody syncs it with Rojo'
+  const title = team.teamSync
+    ? `Rojo lets one person per Team Create place sync, so your Rojo cannot connect while ${team.rojoHolder ?? 'someone else'}'s does. Team sync: Forge sends your disk edits to Studio itself, through the Forge Bridge plugin, and writes everyone else's Studio edits to your disk. It stops when your own Rojo connects.`
+    : team.teamSyncOff
+      ? `Rojo lets one person per Team Create place sync, so your Rojo cannot connect while ${team.rojoHolder}'s does. Turn on Team sync (Settings > Sync) and Forge sends your disk edits to Studio itself.`
+      : 'Studio edits from everyone in the place reach your disk through Forge Sync.'
+  return (
+    <div className="fs-sub note" title={title} style={team.teamSyncOff ? { color: 'var(--warn)' } : undefined}>
+      Team Create {others} · {rojo}
+      {team.teamSync ? ' · Team sync on: your disk edits go to Studio through Forge' : team.teamSyncOff ? ' · your Rojo is refused: turn on Team sync in Settings > Sync' : ''}
     </div>
   )
 }

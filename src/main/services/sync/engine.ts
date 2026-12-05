@@ -395,6 +395,12 @@ export class SyncEngine {
     this.emit(placeKey)
   }
 
+  /** Whether the place has a sync base for the file (Studio and the disk agreed on it once). */
+  async hasBase(placeKey: string, file: string): Promise<boolean> {
+    await this.ensureLoaded()
+    return this.store.has(placeKey, file)
+  }
+
   /** Records Direct Sync disk -> Studio pushes in the 2-way base store and live session tree. */
   recordDirectPush(placeKey: string, ops: SyncPushOp[]): Promise<void> {
     if (!ops.length) return Promise.resolve()
@@ -1688,8 +1694,8 @@ export class SyncEngine {
       // Studio shows a copy it had before it confirmed the disk's newer one: not an edit made in Studio
       // but a stale DataModel or window (see the header). Held; the disk keeps its copy.
       if (this.store.superseded(s.placeKey, u.file, hashText(cS))) {
-        const note = `Studio shows an older copy than the disk copy it already confirmed (a second Studio window or a playtest copy of this place, or Rojo's change undone in Studio): nothing was written. Take disk keeps the disk copy (Rojo pushes it to Studio), Take Studio writes the older copy to disk`
-        this.hold(s, u, studioText, cS, diskText, base.text, 'both-changed', { note })
+        const note = `Studio shows an older copy than the disk copy it already confirmed (a second Studio window or a playtest copy of this place, or Rojo's change undone in Studio): nothing was written. Take disk keeps the disk copy (Rojo, or Forge's own push, sends it to Studio), Take Studio writes the older copy to disk`
+        this.hold(s, u, studioText, cS, diskText, base.text, 'both-changed', { note, stale: true, echo: this.store.isPushEcho(s.placeKey, u.file, hashText(cS)) })
         return this.entry(u.file, 'conflict', u.instancePath, { note })
       }
       const trashPath = await this.backup(map, u.file, 'edited in Studio, written to disk (pulled)')
@@ -1758,9 +1764,9 @@ export class SyncEngine {
     return text
   }
 
-  private hold(s: Session, u: { kind: UnitKind; file: string; instancePath: string[] }, studioText: string, studioCanon: string, disk: string, base: string | null, reason: SyncConflictInfo['reason'], flags: { studioDeleted?: boolean; diskDeleted?: boolean; note?: string; shared?: boolean } = {}): void {
+  private hold(s: Session, u: { kind: UnitKind; file: string; instancePath: string[] }, studioText: string, studioCanon: string, disk: string, base: string | null, reason: SyncConflictInfo['reason'], flags: { studioDeleted?: boolean; diskDeleted?: boolean; note?: string; shared?: boolean; stale?: boolean; echo?: boolean } = {}): void {
     s.conflicts.set(u.file, {
-      info: { placeKey: s.placeKey, file: u.file, instancePath: u.instancePath, base, disk, studio: studioText, reason, ...(flags.note ? { note: flags.note } : {}) },
+      info: { placeKey: s.placeKey, file: u.file, instancePath: u.instancePath, base, disk, studio: studioText, reason, ...(flags.note ? { note: flags.note } : {}), ...(flags.stale ? { stale: true } : {}), ...(flags.echo ? { echo: true } : {}) },
       kind: u.kind,
       studioText,
       studioCanon,

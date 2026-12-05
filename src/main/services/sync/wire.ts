@@ -6,7 +6,7 @@
 import { cleanTarget } from '../../../shared/studio/target.ts'
 import type { StudioConflict } from '../../../shared/types.ts'
 import type { SyncStatus, GateState, RojoServeState, WaitReason } from '../../../shared/sync/types.ts'
-import { isForgeSyncEngine, SYNC_ENGINE_SETTING, SYNC_GATE_SETTING } from '../../../shared/sync/types.ts'
+import { isForgeSyncEngine, SYNC_ENGINE_SETTING, SYNC_GATE_SETTING, SYNC_TEAM_SETTING } from '../../../shared/sync/types.ts'
 import type { ForgeSyncSettings, SyncCommitResult } from '../../../shared/sync/api.ts'
 import type { ServiceState } from '../../../shared/types.ts'
 import { findTool, run, toolEnv } from '../tools.ts'
@@ -221,6 +221,7 @@ export function createSync(deps: SyncWireDeps): SyncWiring {
         deps.settings.set(SYNC_ENGINE_SETTING, patch.engine)
       }
       if (typeof patch.gateRojo === 'boolean') deps.settings.set(SYNC_GATE_SETTING, patch.gateRojo)
+      if (typeof patch.teamSync === 'boolean') deps.settings.set(SYNC_TEAM_SETTING, patch.teamSync)
       if (patch.engine === 'forge-direct') await deps.supervisor.stopRojo?.()
       await current?.onSettingsChanged?.()
       // Gate off / engine changed: release (or re-check) held rojo serves.

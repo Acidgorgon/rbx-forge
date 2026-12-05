@@ -191,6 +191,12 @@ export class BaseStore {
     return this.isPushedUnconfirmed(placeKey, file) && this.index.pushedPrev?.[placeKey]?.[file] === hash
   }
 
+  // True when `hash` is the copy the file had just before Forge's latest push of it, and that push is
+  // still the base: the one copy an echo of the push before can bring back (see Team sync).
+  isPushEcho(placeKey: string, file: string, hash: string): boolean {
+    return this.isPushedUnconfirmed(placeKey, file) && this.index.pushedPrev?.[placeKey]?.[file] === hash
+  }
+
   // The base's digest only (no blob read), or null.
   async hashOf(placeKey: string, file: string): Promise<string | null> {
     await this.ready()

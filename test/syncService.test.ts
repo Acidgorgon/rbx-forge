@@ -396,7 +396,7 @@ test('createSync: bridge handler per project, studio-conflict shape, guarded git
   assert.equal(git.extra, 7)
   assert.equal(execFileSync('git', ['-C', root, 'log', '-1', '--format=%s'], { encoding: 'utf8' }).trim(), 'Studio edits: Uppercut.luau')
 
-  assert.deepEqual(await wiring.handlers.setForgeSyncSettings({ engine: 'project', gateRojo: false }), { engine: 'project', gateRojo: false })
+  assert.deepEqual(await wiring.handlers.setForgeSyncSettings({ engine: 'project', gateRojo: false }), { engine: 'project', gateRojo: false, teamSync: true })
   assert.equal(values['sync.engine'], 'project')
   assert.equal(applied, 1)
   assert.equal(wiring.studioConflicts(), null)

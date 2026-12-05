@@ -10,6 +10,9 @@ export interface ForgeSyncSettings {
   engine: SyncEngineChoice
   // Hold rojo serve for a place until its Studio snapshot is reconciled ('forge' mode only).
   gateRojo: boolean
+  // Team sync ('forge' mode, default on): when someone else's Rojo holds a Team Create place's sync lock,
+  // Forge sends this person's disk edits to Studio through the Forge Bridge plugin instead.
+  teamSync: boolean
 }
 
 export interface SyncCommitResult {

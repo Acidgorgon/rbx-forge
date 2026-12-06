@@ -38,3 +38,4 @@
 .fs-pick .mono { font-size: 10.5px; }
 .fs-picker .row { gap: 8px; margin-top: 2px; }
 .fs-fp { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fs-where { opacity: 0.7; font-weight: normal; }

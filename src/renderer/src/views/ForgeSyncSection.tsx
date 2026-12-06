@@ -81,12 +81,17 @@ export function ForgeSyncSection({ status, setStatus }: { status: SyncStatus | n
   const directMode = status.engine === 'forge-direct'
   const conflicts = state.studioConflicts.filter((c) => c.placeKey)
   const fileName = (file: string) => state.places.find((x) => x.file === file)?.name || file.replace(/\.project\.json$/, '')
-  const placeName = (p: PlaceSyncStatus) => p.place?.name || fileName(p.projectFile)
+  const placeName = (p: PlaceSyncStatus) => p.gameName || p.place?.name || fileName(p.projectFile)
   // Linked rows whose Studio names collide ("Place1" twice) also name their place file, then #n.
   const rawNames = status.places.map(placeName)
   const rowLabels = collisionLabels(rawNames.map((n, i) => (rawNames.indexOf(n) !== rawNames.lastIndexOf(n) && n !== fileName(status.places[i].projectFile) ? `${n} → ${fileName(status.places[i].projectFile)}` : n)))
   const rowLabel = (p: PlaceSyncStatus) => rowLabels[status.places.indexOf(p)] ?? placeName(p)
   const unlinkedName = (u: UnlinkedPlace) => u.label || u.name
+  // Which kind of Studio window it is, so same-looking ones can be told apart: "place 806…" (published),
+  // "local file" (opened from a .rbxl/.rbxlx) or "unpublished".
+  const unlinkedWhere = (u: UnlinkedPlace) => (u.placeId > 0 ? `place ${u.placeId}` : u.localFile ? 'local file' : 'unpublished')
+  // Studio's own name when the shown one is the published name ("Linkfall", Studio says "Place2").
+  const studioAlias = (u: UnlinkedPlace) => (u.gameName && u.gameName !== u.name ? `\nIn Studio: ${u.name}` : '')
 
   const act = async (key: string, run: () => Promise<SyncStatus | void>, ok?: string) => {
     setBusy(key)
@@ -219,14 +224,14 @@ export function ForgeSyncSection({ status, setStatus }: { status: SyncStatus | n
       {linkable.length > 0 && !blockedWait && (
         <div className="callout warn fs-callout fs-not-linked" role="status">
           <div>
-            Not linked: Studio has {linkable.map((u) => `"${unlinkedName(u)}"`).join(', ')} open, but {linkable.length === 1 ? "it isn't" : "they aren't"} linked to this project, so nothing from {linkable.length === 1 ? 'it' : 'them'} syncs and Rojo is not checked against {linkable.length === 1 ? 'it' : 'them'}.
+            Not linked: Studio has {linkable.map((u) => `"${unlinkedName(u)}" (${unlinkedWhere(u)})`).join(', ')} open, but {linkable.length === 1 ? "it isn't" : "they aren't"} linked to this project, so nothing from {linkable.length === 1 ? 'it' : 'them'} syncs and Rojo is not checked against {linkable.length === 1 ? 'it' : 'them'}.
           </div>
           <div className="row">
             {linkable.map((u) => {
               const ok = (file: string) => `Linked ${unlinkedName(u)} to ${targetName(file)}. Its first sync waits for your choice.`
               return (
-                <button key={u.id} className="mini-btn hot" disabled={!!busy} title={u.suggest ? `Sync this Studio place with ${targetName(u.suggest)} (${u.suggest})${u.fingerprint ? `\n${u.fingerprint}` : ''}` : `Pick the place file this Studio place syncs with${u.fingerprint ? `\n${u.fingerprint}` : ''}`} onClick={() => linkOne(u, 'callout', ok)}>
-                  Link "{unlinkedName(u)}"{u.suggest ? ` to ${targetName(u.suggest)}` : multi ? '…' : ''}
+                <button key={u.id} className="mini-btn hot" disabled={!!busy} title={u.suggest ? `Sync this Studio place with ${targetName(u.suggest)} (${u.suggest})${studioAlias(u)}${u.fingerprint ? `\n${u.fingerprint}` : ''}` : `Pick the place file this Studio place syncs with${studioAlias(u)}${u.fingerprint ? `\n${u.fingerprint}` : ''}`} onClick={() => linkOne(u, 'callout', ok)}>
+                  Link "{unlinkedName(u)}" <span className="fs-where">({unlinkedWhere(u)})</span>{u.suggest ? ` to ${targetName(u.suggest)}` : multi ? '…' : ''}
                 </button>
               )
             })}
@@ -254,10 +259,10 @@ export function ForgeSyncSection({ status, setStatus }: { status: SyncStatus | n
                   key={u.id}
                   className="mini-btn hot"
                   disabled={!!busy}
-                  title={multi ? `Pick the place file this Studio place syncs with: Forge checks it first, then Rojo serves.${u.fingerprint ? `\n${u.fingerprint}` : ''}` : `Sync this Studio place with ${linkTargetName} (${linkTarget}): Forge checks it first, then Rojo serves.${u.fingerprint ? `\n${u.fingerprint}` : ''}`}
+                  title={multi ? `Pick the place file this Studio place syncs with: Forge checks it first, then Rojo serves.${studioAlias(u)}${u.fingerprint ? `\n${u.fingerprint}` : ''}` : `Sync this Studio place with ${linkTargetName} (${linkTarget}): Forge checks it first, then Rojo serves.${studioAlias(u)}${u.fingerprint ? `\n${u.fingerprint}` : ''}`}
                   onClick={() => startLink(u, 'callout', (file) => `Linked ${unlinkedName(u)} to ${targetName(file)}. Forge checks it before Rojo serves.`)}
                 >
-                  Link "{unlinkedName(u)}"{multi ? '…' : ' and check'}
+                  Link "{unlinkedName(u)}" <span className="fs-where">({unlinkedWhere(u)})</span>{multi ? '…' : ' and check'}
                 </button>
               ))}
             <button className="mini-btn" disabled={!!busy} title="Rojo serves now without a Studio check: its connect dialog may offer to delete scripts that exist only in Studio" onClick={() => void serveUnchecked()}>
@@ -316,7 +321,7 @@ export function ForgeSyncSection({ status, setStatus }: { status: SyncStatus | n
         const firstRun = mine.filter((c) => c.reason === 'first-run')
         return (
           <div key={p.placeKey + p.projectFile} className="fs-place">
-            <div className="lrow static" title={`${p.projectFile}${p.place?.placeId ? ` · place ${p.place.placeId}` : ''}${p.fingerprint ? `\n${p.fingerprint}` : ''}\n${g.hint}`}>
+            <div className="lrow static" title={`${p.projectFile}${p.place?.placeId ? ` · place ${p.place.placeId}` : ''}${p.gameName && p.place?.name && p.place.name !== p.gameName ? ` · in Studio: ${p.place.name}` : ''}${p.fingerprint ? `\n${p.fingerprint}` : ''}\n${g.hint}`}>
               <span className={`fs-dot${p.connected ? ' on' : ''}`} title={p.connected ? 'Studio connected' : 'Studio not connected'} />
               <span className="grow ellipsis">{rowLabel(p)}</span>
               <span className={`tag ${p.forced ? 'warn' : g.cls}`}>{p.gate === 'blocked' ? (p.conflicts || !p.studioOnly?.holds ? `${p.conflicts} held` : `${p.studioOnly.count} not on disk`) : p.forced ? 'serving anyway' : g.label}</span>
@@ -433,9 +438,9 @@ export function ForgeSyncSection({ status, setStatus }: { status: SyncStatus | n
         const ok = (file: string) => `Linked ${unlinkedName(u)} to ${targetName(file)}. Its first sync waits for your choice.`
         return (
           <div key={u.id} className="fs-place fs-unlinked">
-            <div className="lrow static" title={`${u.why}.${u.fingerprint ? `\n${u.fingerprint}` : ''}\n\nForge Sync only syncs Studio places linked to this project: a published place listed in servePlaceIds (or tools/studio-sync.json placeIds), or one you link here. Other places (VFX scratch places, other games) can stay open for Studio checks; nothing from them is written or trashed. While no linked place has been checked, rojo serve waits.`}>
+            <div className="lrow static" title={`${u.why}.${studioAlias(u)}${u.fingerprint ? `\n${u.fingerprint}` : ''}\n\nForge Sync only syncs Studio places linked to this project: a published place listed in servePlaceIds (or tools/studio-sync.json placeIds), or one you link here. Other places (VFX scratch places, other games) can stay open for Studio checks; nothing from them is written or trashed. While no linked place has been checked, rojo serve waits.`}>
               <span className="fs-dot" />
-              <span className="grow ellipsis">Not linked: {unlinkedName(u)}</span>
+              <span className="grow ellipsis">Not linked: {unlinkedName(u)} <span className="fs-where">({unlinkedWhere(u)})</span></span>
               <button
                 className="mini-btn"
                 disabled={!!busy || !u.canLink}

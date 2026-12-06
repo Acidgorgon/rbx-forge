@@ -673,6 +673,8 @@ const forgeSync = createSync({
   log: (text, stream = 'info') => logs.push({ service: 'harness', stream, text: `[sync] ${text}` }),
   supervisor,
   pluginsDir: () => pluginsDir({ platform: process.platform, env: process.env, home: homedir() }),
+  // Studio calls many published places "Place2": show their names from games.roblox.com instead.
+  placeNames: true,
   studio: () => {
     const info = studio.bridge.studio()
     return info ? { placeId: info.placeId, place: info.place, pluginVersion: info.pluginVersion, connected: studio.bridge.connected() } : null

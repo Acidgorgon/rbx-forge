@@ -12,6 +12,7 @@ import type { ServiceState } from '../../../shared/types.ts'
 import { findTool, run, toolEnv } from '../tools.ts'
 import { deleteInStudio, deleteManyInStudio, deleteUnavailable, type DeleteBridge } from '../studio/deleteInstance.ts'
 import { engineSetting, SyncService, type LiveStudioNode, type StudioWindow, type SyncEngineLike, type SyncHandler, type SyncMapping } from './service.ts'
+import { PlaceNames, type PlaceNameLookup } from './placeNames.ts'
 
 export interface SyncWireDeps {
   settings: { get<T>(key: string, fallback: T): T; set(key: string, value: unknown): void }
@@ -24,6 +25,8 @@ export interface SyncWireDeps {
     stopRojo?(): Promise<void> | void
   }
   pluginsDir: () => string | null
+  // Look up published place names on games.roblox.com (the app; tests leave it off: no network).
+  placeNames?: boolean | PlaceNameLookup
   studio?: () => { placeId?: number; place?: string; pluginVersion?: number; connected: boolean } | null
   // Every Studio window polling the bridge right now (and its plugin version, v12: its sync session).
   studios?: () => StudioWindow[]
@@ -113,6 +116,9 @@ function cleanPath(v: unknown): string[] {
 
 export function createSync(deps: SyncWireDeps): SyncWiring {
   let current: SyncService | null = null
+  // One cache for the app run (it survives project switches); a new name pushes a fresh status.
+  const placeNames: PlaceNameLookup | undefined =
+    deps.placeNames === true ? new PlaceNames({ onResolved: () => current?.refresh(), log: (line) => deps.log?.(line, 'stderr') }) : deps.placeNames || undefined
   const git = deps.git ?? defaultGit
   const offAnswer = { ok: false as const, error: 'No project open in Forge' }
 
@@ -252,6 +258,7 @@ export function createSync(deps: SyncWireDeps): SyncWiring {
         rojoReconnect: deps.rojoReconnect,
         rojoConnected: deps.rojoConnected,
         plugin: deps.plugin,
+        ...(placeNames ? { placeNames } : {}),
         onGate: (file, gate, detail, reason) => deps.supervisor.setGate(file, gate, detail, reason),
         emit,
         log: deps.log,

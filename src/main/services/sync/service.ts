@@ -42,6 +42,7 @@ import { BaseStore } from './store.ts'
 import { findHeldDeletions } from '../gitSync.ts'
 const LIVE_FOLDER = 'ForgeLivePreview'
 import { collisionLabels, fingerprintText } from '../../../shared/sync/labels.ts'
+import { displayPlaceName, isLocalFileName, type PlaceNameLookup } from './placeNames.ts'
 
 // ---- What the service needs from the engine worker's modules (engine.ts, mapping.ts) ----
 // Structural copies of the contract's Engine API, so this file builds and is tested before they land.
@@ -222,6 +223,9 @@ export interface SyncServiceDeps {
   statusDelayMs?: number
   // Wakes a waiting /poll request when Direct Push queues changes so Studio pulls immediately.
   wakePush?: (match: (w: StudioWindow) => boolean) => void
+  // Published experience names by GameId (placeNames.ts), so Source Control shows "Linkfall" where
+  // Studio says "Place2". Absent: Studio's own names only. The app calls refresh() when one arrives.
+  placeNames?: PlaceNameLookup
 }
 
 // A Studio window as the bridge sees it (bridge.ts StudioInfo).
@@ -1247,7 +1251,8 @@ export class SyncService {
     await this.links.load()
     const file = projectFile ?? (this.maps.find((m) => m.projectFile === 'default.project.json') ?? this.maps[0])?.projectFile
     if (!file || !this.maps.some((m) => m.projectFile === file)) throw new Error(`No ${projectFile ?? '*.project.json'} in this project`)
-    const link = { projectFile: file, ...(entry.name ? { name: entry.name } : {}), at: this.now() }
+    const shownName = this.publishedName(entry.name, entry.placeId, entry.gameId) ?? entry.name
+    const link = { projectFile: file, ...(shownName ? { name: shownName } : {}), at: this.now() }
     if (entry.placeId > 0) await this.links.set(linkKey({ placeId: entry.placeId })!, link)
     else {
       const linkId = randomUUID()
@@ -1256,7 +1261,7 @@ export class SyncService {
     }
     this.unlinked.delete(id)
     this.identifies.delete(id)
-    this.deps.log?.(`sync: linked Studio place "${entry.name}"${entry.placeId ? ` (${entry.placeId})` : ''} to ${file}; its first sync waits for your choice`)
+    this.deps.log?.(`sync: linked Studio place "${shownName}"${entry.placeId ? ` (${entry.placeId})` : ''} to ${file}; its first sync waits for your choice`)
     this.refresh()
     return this.status()
   }
@@ -1275,9 +1280,21 @@ export class SyncService {
   // Unlinked places still talking to Forge, oldest first, labelled "Place1 #1 / #2" when names collide.
   private shownUnlinked(): UnlinkedEntry[] {
     const now = this.now()
-    const list = [...this.unlinked.values()].filter((u) => now - u.lastSeen <= UNLINKED_SHOW_MS)
-    const labels = collisionLabels(list.map((u) => u.name))
+    const list = [...this.unlinked.values()]
+      .filter((u) => now - u.lastSeen <= UNLINKED_SHOW_MS)
+      .map((u) => {
+        const gameName = this.publishedName(u.name, u.placeId, u.gameId)
+        return gameName ? { ...u, gameName } : u
+      })
+    const labels = collisionLabels(list.map((u) => u.gameName ?? u.name))
     return list.map((u, i) => ({ ...u, label: labels[i] }))
+  }
+
+  // "Linkfall" for a published place whose Studio name is "Place2" (placeNames.ts), when known.
+  private publishedName(studioName: string, placeId: number, gameId: number | undefined): string | undefined {
+    if (placeId <= 0 || !gameId || !this.deps.placeNames) return undefined
+    const published = this.deps.placeNames.lookup(gameId)
+    return published ? displayPlaceName(studioName, placeId, published) : undefined
   }
 
   private unlinkedId(q: SyncConfigQuery, placeId: number): string {
@@ -1295,10 +1312,13 @@ export class SyncService {
         ? 'Unpublished place, not linked to this project'
         : `Unpublished place, not linked to this project. Restart Studio to load Forge Bridge v${PLUGIN_VERSION}, which can link it`
     const fingerprint = fingerprintText(q.fp)
+    const gameId = placeId > 0 && q.gameId ? Number(q.gameId) : 0
     const entry: UnlinkedEntry = {
       id,
       name,
       placeId,
+      ...(gameId > 0 ? { gameId } : {}),
+      ...(isLocalFileName(name, placeId) ? { localFile: true } : {}),
       lastSeen: this.now(),
       canLink,
       why,
@@ -1521,10 +1541,12 @@ export class SyncService {
       const pushStats = this.directFor(state.placeKey) ? this.pushEngine?.stats(state.placeKey) : undefined
       const team = this.teamLine(state.placeKey)
       const sourcemap = this.directMode() ? this.sourcemapWatcher?.lastStats(state.projectFile) : undefined
+      const gameName = this.publishedName(state.place.name ?? '', state.place.placeId, state.place.gameId)
       out.push({
         placeKey: state.placeKey,
         projectFile: state.projectFile,
         place: state.place,
+        ...(gameName ? { gameName } : {}),
         ...this.openAndRojo(state.projectFile),
         ...shown(this.gate(state.placeKey), state.projectFile),
         ...(pluginVersion ? { pluginVersion } : {}),
@@ -1681,9 +1703,12 @@ export class SyncService {
 
   // The place file a one-click Link should use for an unlinked Studio place: one named like it, else
   // the only place file no Studio window is syncing or has open, else the only place file.
-  private suggestFor(u: { name: string }): string | undefined {
-    const name = u.name.trim().toLowerCase()
-    const byName = name ? this.maps.find((m) => (m.name ?? '').toLowerCase() === name || m.projectFile.replace(/\.project\.json$/, '').toLowerCase() === name) : undefined
+  private suggestFor(u: { name: string; gameName?: string }): string | undefined {
+    const named = (raw: string | undefined) => {
+      const name = (raw ?? '').trim().toLowerCase()
+      return name ? this.maps.find((m) => (m.name ?? '').toLowerCase() === name || m.projectFile.replace(/\.project\.json$/, '').toLowerCase() === name) : undefined
+    }
+    const byName = named(u.gameName) ?? named(u.name)
     if (byName) return byName.projectFile
     if (this.maps.length === 1) return this.maps[0].projectFile
     const free = this.maps.filter((m) => !this.windowsFor(m.projectFile).length && ![...this.placeStates.values()].some((st) => st.projectFile === m.projectFile && this.liveSession(st.placeKey)))

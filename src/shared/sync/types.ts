@@ -173,6 +173,8 @@ export interface PlaceSyncStatus {
   placeKey: string // `${placeId}` (published) or `local:<linkId>` (unpublished, linked in Forge)
   projectFile: string // e.g. default.project.json
   place?: SyncPlace
+  // The published experience name from Roblox (Studio's own name for the place is often "Place1").
+  gameName?: string
   gate: GateState
   // gate 'waiting': why, and the one-line text the UI shows.
   waitReason?: WaitReason
@@ -327,13 +329,21 @@ export interface SyncStatus {
 export interface UnlinkedPlace {
   // Opaque handle for syncLinkPlace (per Studio session for unpublished places).
   id: string
+  // Studio's name for the place (game.Name): "Place1"/"Place2" for many places, even published ones,
+  // or the file name ("Place_123.rbxlx") for a place opened from a file.
   name: string
   placeId: number
+  // Roblox GameId (universe id), 0/absent when unpublished.
+  gameId?: number
+  // The published experience name from Roblox (e.g. "Linkfall"), once Forge has looked it up.
+  gameName?: string
+  // Opened from a .rbxl / .rbxlx file on disk (not a cloud place).
+  localFile?: boolean
   lastSeen: number
   // false: cannot be linked from here (why says what to do, e.g. restart Studio for plugin v8).
   canLink: boolean
   why: string
-  // The name, or "Place1 #2" when other unlinked places have the same name (numbered in the order
+  // The name shown (gameName when known, else name), or "Place1 #2" when other unlinked places show the same name (numbered in the order
   // Forge first saw them). Identify shows this label in that Studio window.
   label?: string
   // Plugin v11: what is in the place (fingerprintText), one line.

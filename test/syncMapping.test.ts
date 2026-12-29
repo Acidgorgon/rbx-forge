@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs'
 import { after, test } from 'node:test'
 import { cleanRel, fromDisk, fsProbe, isSkipped, loadPlaces, parseFileName, placeFor, scriptForm, sharedWith, toDisk, unsafeName, type PlaceMap } from '../src/main/services/sync/mapping.ts'
 import { diff3, matchLines, normalise, toFileText } from '../src/main/services/sync/merge.ts'
+import type { StudioNode } from '../src/shared/sync/types.ts'
 import { canonicalModel, canonicalValue, shortFloat, detectStyle, modelFromStudio, readModel, writeMeta, writeModel } from '../src/main/services/sync/modelJson.ts'
 import { MATCH_PLACE, MENU_PLACE, MENU_PLACE_2, makeFsfProject, put } from './syncFixture.ts'
 
@@ -241,6 +242,8 @@ test('readModel accepts both key styles; canonical form ignores order and spelli
   assert.throws(() => readModel('{"children": []}'))
 })
 
+const kidsIn = (nodes: StudioNode[]) => (parent: StudioNode): StudioNode[] => nodes.filter((n) => n.path.slice(0, -1).join('/') === parent.path.join('/'))
+
 test('modelFromStudio takes non-script descendants, tags and attributes', () => {
   const root = ['S', 'Moves', 'NewMove', 'Animations']
   const nodes = [
@@ -249,7 +252,7 @@ test('modelFromStudio takes non-script descendants, tags and attributes', () => 
     { id: '3', path: [...root, 'Helper'], className: 'ModuleScript', source: 'return 1' },
     { id: '4', path: ['S', 'Other'], className: 'Animation' }
   ]
-  const model = modelFromStudio({ id: '0', path: root, className: 'Folder' }, nodes)
+  const model = modelFromStudio({ id: '0', path: root, className: 'Folder' }, kidsIn(nodes))
   assert.equal(model.children.length, 1)
   assert.deepEqual(model.children[0].tags, ['a', 'b'])
   assert.equal(model.children[0].children[0].attributes.Damage, 4)
@@ -269,9 +272,9 @@ test("float32 read-back noise from Studio compares equal to the disk's short dec
   assert.equal(shortFloat(0.1 + 0.2), 0.1 + 0.2)
   assert.equal(shortFloat(123456789), 123456789)
   const disk = JSON.stringify({ className: 'Folder', children: [{ name: 'Fire', className: 'ParticleEmitter', properties: { Rate: 12.5, Color: { ColorSequence: { keypoints: [{ time: 0, color: [1, 0.2, 0.3] }] } }, Size: { Float32: 0.7 } } }] }, null, 2)
-  const studio = modelFromStudio({ id: '1', path: ['VFX'], className: 'Folder' }, [
+  const studio = modelFromStudio({ id: '1', path: ['VFX'], className: 'Folder' }, kidsIn([
     { id: '2', path: ['VFX', 'Fire'], className: 'ParticleEmitter', properties: { Rate: 12.5, Color: { ColorSequence: { keypoints: [{ time: 0, color: [1, f(0.2), f(0.3)] }] } }, Size: f(0.7) } }
-  ])
+  ]))
   assert.equal(writeModel(studio), canonicalModel(disk))
   assert.doesNotMatch(writeModel(studio), /0\.2000000/)
 })

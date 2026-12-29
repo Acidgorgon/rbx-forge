@@ -80,30 +80,23 @@ function childKey(node: ModelNode): string {
 
 function normaliseNode(node: ModelNode): ModelNode {
   const children = node.children.map(normaliseNode)
-  children.sort((a, b) => (childKey(a) < childKey(b) ? -1 : childKey(a) > childKey(b) ? 1 : 0))
-  return { name: node.name, className: node.className, properties: canonicalMap(node.properties), attributes: canonicalMap(node.attributes), tags: [...new Set(node.tags)].sort(), children }
+  // Keys once per child: an animation has dozens of Keyframes, each a whole pose tree.
+  const sorted = children.map((child) => ({ child, key: childKey(child) })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  return { name: node.name, className: node.className, properties: canonicalMap(node.properties), attributes: canonicalMap(node.attributes), tags: [...new Set(node.tags)].sort(), children: sorted.map((x) => x.child) }
 }
 
 // ---- Studio -> model ----
 
 // The node and every non-script descendant (scripts, and anything under them, live in their own files).
-export function modelFromStudio(root: StudioNode, descendants: StudioNode[]): ModelNode {
-  const depth = root.path.length
-  const byParent = new Map<string, StudioNode[]>()
-  for (const node of descendants) {
-    if (node.path.length <= depth || !root.path.every((p, i) => node.path[i] === p)) continue
-    const key = node.path.slice(0, -1).join('\u0000')
-    const list = byParent.get(key) ?? []
-    list.push(node)
-    byParent.set(key, list)
-  }
+// `kidsOf` gives an instance's own children: a path is not enough, same-name siblings share it.
+export function modelFromStudio(root: StudioNode, kidsOf: (node: StudioNode) => StudioNode[]): ModelNode {
   const build = (node: StudioNode, named: boolean): ModelNode => ({
     name: named ? node.path[node.path.length - 1] : undefined,
     className: node.className,
     properties: { ...(node.properties ?? {}) },
     attributes: { ...(node.attributes ?? {}) },
     tags: [...(node.tags ?? [])],
-    children: (byParent.get(node.path.join('\u0000')) ?? []).filter((c) => !isScriptClass(c.className)).map((c) => build(c, true))
+    children: kidsOf(node).filter((c) => !isScriptClass(c.className)).map((c) => build(c, true))
   })
   return normaliseNode(build(root, false))
 }

@@ -570,8 +570,7 @@ export class SyncEngine {
       }
       const target = saveTarget(s.map, found, probe)
       if ('reason' in target) throw new Error(target.reason)
-      const subtree = [...s.tree.values()].filter((n) => n.path.length > path.length && startsWith(n.path, path))
-      const text = writeModel(modelFromStudio(found.node, subtree))
+      const text = writeModel(modelFromStudio(found.node, this.childIndex(s)))
       await this.writeNew(s.map, target.file, () => this.writeFile(s.map, target.file, toFileText(text)))
       await this.store.set(s.placeKey, target.file, canon('model', text))
       const entry = this.entry(target.file, 'created', [...path], { note: 'saved to repo from Studio' })
@@ -1041,10 +1040,11 @@ export class SyncEngine {
       }
       return v
     }
+    const kidsOf = this.childIndex(s)
     const subtree = (node: StudioNode): StudioNode[] => {
       const out: StudioNode[] = []
       const visit = (n: StudioNode): void => {
-        for (const c of kids.get(pkey(n.path)) ?? []) {
+        for (const c of kidsOf(n)) {
           out.push(c)
           visit(c)
         }
@@ -1123,7 +1123,7 @@ export class SyncEngine {
           render = () => source
           kind = 'script'
         } else if (m?.kind === 'model' && !m.modelPath && !script) {
-          const model = modelFromStudio(node, subtree(node))
+          const model = modelFromStudio(node, kidsOf)
           render = (disk) => writeModel(model, detectStyle(disk))
           kind = 'model'
         } else if (m?.kind === 'folder') kind = 'folder'
@@ -1171,7 +1171,7 @@ export class SyncEngine {
         }
       }
       if (m.kind === 'model' && !m.modelPath) {
-        const model = modelFromStudio(node, subtree(node))
+        const model = modelFromStudio(node, kidsOf)
         plan.units.push({ kind: 'model', file: m.file, instancePath: node.path, primary: true, anchor: m.file, render: (disk) => writeModel(model, detectStyle(disk)) })
         for (const d of subtree(node)) if (isScriptClass(d.className)) plan.refused.push({ path: d.path, note: 'script inside a model file' })
       }
@@ -1192,7 +1192,7 @@ export class SyncEngine {
         const info = parseFileName(root.path.split('/').pop()!, map.emitLegacyScripts)
         if (info?.kind === 'script' && isScriptClass(node.className)) scriptUnits(node, root.path, undefined, undefined, false)
         else if (info?.kind === 'model' && !isScriptClass(node.className)) {
-          const model = modelFromStudio(node, subtree(node))
+          const model = modelFromStudio(node, kidsOf)
           plan.units.push({ kind: 'model', file: root.path, instancePath: node.path, primary: true, anchor: root.path, render: (disk) => writeModel(model, detectStyle(disk)) })
         } else plan.keep.add(root.path)
         continue
@@ -1956,6 +1956,24 @@ export class SyncEngine {
       else s.parents.delete(n.id)
       stack.push(n)
     }
+  }
+
+  // Children by instance, not by path: same-name siblings (the Keyframes of an animation, their Poses)
+  // share one path, so walking by path hands every twin all the twins' children, multiplied again at each
+  // level (the list outgrows what an array can hold: "Invalid array length"). A node of unknown parentage
+  // counts once, under the first instance at its parent path.
+  private childIndex(s: Session): (node: StudioNode) => StudioNode[] {
+    const tree = s.tree!
+    const first = new Map<string, string>()
+    for (const n of tree.values()) if (!first.has(pkey(n.path))) first.set(pkey(n.path), n.id)
+    const kids = new Map<string, StudioNode[]>()
+    for (const n of tree.values()) {
+      if (!n.path.length) continue
+      const known = s.parents.get(n.id)
+      const parent = known !== undefined && tree.has(known) ? known : first.get(pkey(n.path.slice(0, -1)))
+      if (parent !== undefined) (kids.get(parent) ?? kids.set(parent, []).get(parent)!).push(n)
+    }
+    return (node) => kids.get(node.id) ?? []
   }
 
   // The id of `node`'s ancestor at depth `depth` through recorded parents, or undefined if unknown.

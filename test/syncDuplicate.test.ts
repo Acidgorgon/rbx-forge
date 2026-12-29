@@ -210,3 +210,44 @@ test('drift: a held conflict is not counted twice', async () => {
   assert.equal(ctx.engine.conflicts(MK).length, 1)
   assert.equal((await ctx.engine.drift('default.project.json', MK))!.behind, 0)
 })
+
+// An animation as Studio sends it, depth first: every Keyframe is called "Keyframe", so all of a clip's
+// poses share a few paths.
+function clip(path: string[], keyframes: number): StudioNode[] {
+  const out: StudioNode[] = [{ id: path.join('/'), path, className: 'KeyframeSequence' }]
+  for (let k = 0; k < keyframes; k++) {
+    let at = [...path, 'Keyframe']
+    const id = `${path.join('/')}#${k}`
+    out.push({ id, path: at, className: 'Keyframe' })
+    for (const joint of ['HumanoidRootPart', 'Torso', 'Head', 'Hat']) {
+      at = [...at, joint]
+      out.push({ id: `${id}/${joint}`, path: at, className: 'Pose', attributes: { K: k } })
+    }
+  }
+  return out
+}
+
+test('same-name siblings nested in a model (animation keyframes): each keeps its own children, and the sync finishes', async () => {
+  const ctx = await setup()
+  const nodes = await agreed(ctx)
+  const at = [...SKILLS, 'Slash']
+  const entries = await snapshot(ctx.engine, [...nodes, ...clip(at, 60), ...clip([...SKILLS, 'Spin'], 60)])
+  assert.ok(entries.some((e) => e.file === 'src/skills/Definitions/Slash.model.json' && e.action === 'created'), JSON.stringify(entries.filter((e) => e.action !== 'same')).slice(0, 500))
+  const model = JSON.parse(get(ctx.root, 'src/skills/Definitions/Slash.model.json')!) as { children: Json[] }
+  type Json = { name: string; children?: Json[]; attributes?: { K: number } }
+  assert.equal(model.children.length, 60)
+  const seen = new Set<number>()
+  for (const frame of model.children) {
+    let depth = 0
+    let k: number | undefined
+    for (let n = frame.children; n; n = n[0].children) {
+      assert.equal(n.length, 1, 'a keyframe holds only its own poses')
+      k ??= n[0].attributes!.K
+      assert.equal(n[0].attributes!.K, k)
+      depth++
+    }
+    assert.equal(depth, 4)
+    seen.add(k!)
+  }
+  assert.equal(seen.size, 60)
+})

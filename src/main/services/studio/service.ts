@@ -151,7 +151,7 @@ export class StudioService {
     const { dir, file } = this.pluginPath()
     const text = file ? await this.deps.plugin.read(file).catch(() => null) : null
     const fileVersion = text ? pluginVersionOf(text) : null
-    const portOk = !text || text.includes(`127.0.0.1:${bridge.port}/`)
+    const portOk = !text || text.includes(`localhost:${bridge.port}/`)
     const info = bridge.targetStudio?.() ?? bridge.studio()
     const connected = bridge.connected()
     const outdated = (text !== null && ((fileVersion ?? 0) < PLUGIN_VERSION || !portOk)) || (connected && (info?.pluginVersion ?? 0) < PLUGIN_VERSION)
@@ -171,7 +171,7 @@ export class StudioService {
     else if (!bridge.listening) [s.state, s.message] = ['server-error', `Forge could not listen on 127.0.0.1:${bridge.port}${bridge.lastError ? `: ${bridge.lastError}` : ''}.`]
     else if (text === null && !connected) [s.state, s.message] = ['no-plugin', 'Install the Forge Bridge plugin, then restart Studio (or reload plugins).']
     else if (outdated) [s.state, s.message] = ['plugin-outdated', 'The Forge Bridge plugin is older than this Forge; reinstall it and restart Studio.']
-    else if (!connected) [s.state, s.message] = ['studio-offline', 'Open your place in Roblox Studio; the Forge Bridge plugin connects on its own (allow HTTP requests to 127.0.0.1 when Studio asks).']
+    else if (!connected) [s.state, s.message] = ['studio-offline', 'Open your place in Roblox Studio; the Forge Bridge plugin connects on its own (allow HTTP requests to localhost when Studio asks).']
     else if (capture && 'error' in capture) [s.state, s.message] = ['no-capture', capture.error]
     else if (this.busy) [s.state, s.message] = ['busy', `Checking ${this.busy.kind} ${this.busy.id} (${this.busy.phase}).`]
     else s.message = `Connected to ${info?.place ?? 'Studio'}${capture && 'window' in capture ? ` · recording "${capture.window}"` : ''}.`

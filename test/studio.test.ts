@@ -140,7 +140,9 @@ test('plugin: the .rbxmx holds the stamped source', async () => {
   const template = await readPluginTemplate([resolve(import.meta.dirname, '..', 'resources', 'studio')])
   assert.ok(template, 'resources/studio/ForgeBridge.luau exists')
   const src = pluginSource(template!, { port: 41234 })
-  assert.ok(src.includes('http://127.0.0.1:41234/forge-bridge'))
+  assert.ok(src.includes('http://localhost:41234/forge-bridge'))
+  // Studio 0.751 refuses plugin requests to literal private addresses.
+  assert.ok(!/https?:\/\/127\.0\.0\.1/.test(src.replace(/^--.*$/gm, '')))
   assert.ok(!src.includes('__FORGE_'))
   assert.equal(pluginVersionOf(src), PLUGIN_VERSION)
   const xml = pluginRbxmx(src + '\nlocal s = "]]>"\n')
@@ -297,7 +299,7 @@ function service(b: StudioBridge, session: FakeSession, labs: Record<string, Stu
     settings: settingsStore(opts.prefer ? { [STUDIO_PREFER_SETTING]: true } : {}),
     plugin: {
       dir: () => (opts.dir === undefined ? '/Users/acid/Documents/Roblox/Plugins' : opts.dir),
-      template: async () => '-- forge-bridge-version: __FORGE_BRIDGE_VERSION__\n-- forge-bridge-template: ' + PLUGIN_VERSION + '\nlocal URL = "http://127.0.0.1:__FORGE_PORT__/forge-bridge"\n',
+      template: async () => '-- forge-bridge-version: __FORGE_BRIDGE_VERSION__\n-- forge-bridge-template: ' + PLUGIN_VERSION + '\nlocal URL = "http://localhost:__FORGE_PORT__/forge-bridge"\n',
       read: async (p) => written.get(p) ?? null,
       write: async (p, text) => void written.set(p, text)
     },
@@ -320,7 +322,7 @@ test('service: status explains what is missing; install writes the plugin with t
     assert.equal(s.plugin.installed, false)
     s = await svc.installPlugin()
     const file = `/Users/acid/Documents/Roblox/Plugins/${PLUGIN_FILE}`
-    assert.ok(written.get(file)?.includes(`http://127.0.0.1:${b.port}/forge-bridge`))
+    assert.ok(written.get(file)?.includes(`http://localhost:${b.port}/forge-bridge`))
     assert.equal(s.plugin.installed, true)
     assert.equal(s.plugin.version, PLUGIN_VERSION)
     assert.equal(s.state, 'studio-offline')
@@ -430,7 +432,7 @@ test('service: ensurePlugin installs a missing or old plugin only where Studio i
     assert.equal(await svc.ensurePlugin(() => false), null, 'no Studio: nothing written')
     assert.equal(written.size, 0)
     assert.equal(await svc.ensurePlugin(() => true), 'installed')
-    assert.ok(written.get(file)?.includes(`http://127.0.0.1:${b.port}/forge-bridge`))
+    assert.ok(written.get(file)?.includes(`http://localhost:${b.port}/forge-bridge`))
     assert.equal(await svc.ensurePlugin(() => true), null, 'current plugin: left alone')
     written.set(file, written.get(file)!.replace(`forge-bridge-version: ${PLUGIN_VERSION}`, 'forge-bridge-version: 1'))
     assert.equal(await svc.ensurePlugin(() => true), 'updated')

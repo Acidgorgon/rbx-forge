@@ -153,7 +153,7 @@ export function StudioCheckPanel({ kind, id, before }: { kind: StudioCheckKind; 
     setInstalling(true)
     try {
       await window.harness.studioInstallPlugin()
-      actions.toast({ text: 'Forge Bridge plugin installed', detail: 'Restart Roblox Studio (or reopen your place) to load it. Studio asks once to allow HTTP requests to 127.0.0.1 and script injection: allow both.', kind: 'ok', ms: 8000 })
+      actions.toast({ text: 'Forge Bridge plugin installed', detail: 'Restart Roblox Studio (or reopen your place) to load it. Studio asks once to allow HTTP requests to localhost and script injection: allow both.', kind: 'ok', ms: 8000 })
       refresh()
     } catch (e) {
       actions.toast({ text: 'Install failed', detail: errorText(e), kind: 'err' })

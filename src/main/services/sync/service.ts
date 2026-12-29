@@ -1778,7 +1778,7 @@ export class SyncService {
       if (plugin && !plugin.installed) {
         return { level: 'warn', action: 'install-plugin', text: 'Not syncing: the Forge Bridge plugin is not installed in Roblox Studio. Install it, then restart Studio. Until it connects, Studio edits do not reach disk.' }
       }
-      return { level: 'warn', text: 'Not syncing: no Forge Bridge plugin connected. Open the place in Roblox Studio (restart Studio after installing or updating the plugin, and allow HTTP requests to 127.0.0.1 when it asks). Until it connects, Studio edits do not reach disk.' }
+      return { level: 'warn', text: 'Not syncing: no Forge Bridge plugin connected. Open the place in Roblox Studio (restart Studio after installing or updating the plugin, and allow HTTP requests to localhost when it asks). Until it connects, Studio edits do not reach disk.' }
     }
     const v = studio.pluginVersion ?? 0
     if (v > 0 && v < 2) return { level: 'warn', action: 'restart-studio', text: `Studio connected, place not synced: Studio runs Forge Bridge v${v}, which has no Forge Sync. Restart Studio to load v${PLUGIN_VERSION}.` }

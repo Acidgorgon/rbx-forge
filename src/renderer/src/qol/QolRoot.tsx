@@ -227,7 +227,7 @@ function usePluginAutoNotice(): void {
   useEffect(
     () =>
       window.harness.on('studio:pluginAuto', (e) =>
-        actions.toast({ text: e.action === 'updated' ? 'Forge Bridge plugin updated' : 'Forge Bridge plugin installed', detail: 'Restart Roblox Studio to load it. Allow HTTP requests to 127.0.0.1 when Studio asks.' })
+        actions.toast({ text: e.action === 'updated' ? 'Forge Bridge plugin updated' : 'Forge Bridge plugin installed', detail: 'Restart Roblox Studio to load it. Allow HTTP requests to localhost when Studio asks.' })
       ),
     []
   )

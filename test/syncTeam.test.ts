@@ -46,7 +46,7 @@ test('parsePollTeam: Team Create members and Rojo lock from a v18 poll; junk nam
 test('plugin template reports Team Create members and the Rojo lock with each poll (v18)', () => {
   assert.ok(PLUGIN_VERSION >= TEAM_SYNC_PLUGIN_VERSION)
   const template = readFileSync(join(import.meta.dirname, '..', 'resources', 'studio', 'ForgeBridge.luau'), 'utf8')
-  assert.match(template, /forge-bridge-template: 18/)
+  assert.match(template, /forge-bridge-template: 19/)
   const src = pluginSource(template, { port: 1234 })
   assert.match(src, /__Rojo_SessionLock/)
   assert.match(src, /query \.\.= teamQuery\(\)/)

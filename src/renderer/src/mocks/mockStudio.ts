@@ -36,7 +36,7 @@ export function studioMock(emit: Emit): StudioApi {
     }
     if (!installed) return { ...base, state: 'no-plugin', message: 'Install the Forge Bridge plugin, then restart Studio (or reload plugins).' }
     if (mode === 'outdated') return { ...base, state: 'plugin-outdated', message: 'The Forge Bridge plugin is older than this Forge; reinstall it and restart Studio.' }
-    if (mode === 'offline') return { ...base, state: 'studio-offline', message: 'Open your place in Roblox Studio; the Forge Bridge plugin connects on its own (allow HTTP requests to 127.0.0.1 when Studio asks).' }
+    if (mode === 'offline') return { ...base, state: 'studio-offline', message: 'Open your place in Roblox Studio; the Forge Bridge plugin connects on its own (allow HTTP requests to localhost when Studio asks).' }
     if (mode === 'nocapture') return { ...base, state: 'no-capture', message: base.capture.hint! }
     return base
   }

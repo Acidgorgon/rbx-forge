@@ -88,7 +88,7 @@ export function studioChecks(i: DoctorInputs, now: number): DoctorCheck[] {
       title: 'HTTP to localhost',
       status: seen !== null ? 'ok' : 'warn',
       detail: seen !== null ? 'Allowed the last time Studio was open.' : 'Unknown until the plugin makes contact.',
-      ...(seen === null ? { fix: { kind: 'instruction' as const, text: `When Studio asks whether Forge Bridge may make HTTP requests to 127.0.0.1:${b.port}, choose Allow. To change it later: Studio > Plugins > Manage Plugins > Forge Bridge > HTTP permissions.` } } : {})
+      ...(seen === null ? { fix: { kind: 'instruction' as const, text: `When Studio asks whether Forge Bridge may make HTTP requests to localhost:${b.port}, choose Allow. To change it later: Studio > Plugins > Manage Plugins > Forge Bridge > HTTP permissions.` } } : {})
     })
   }
   return out

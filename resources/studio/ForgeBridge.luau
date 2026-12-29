@@ -1,8 +1,8 @@
 --!nonstrict
 -- forge-bridge-version: __FORGE_BRIDGE_VERSION__
--- forge-bridge-template: 18
+-- forge-bridge-template: 19
 -- Forge Bridge: the Studio side of RBX Forge's "Studio check". RBX Forge writes this plugin into the
--- local Plugins folder; it polls Forge on 127.0.0.1 for jobs. A job plays a VFX Lab effect, an
+-- local Plugins folder; it polls Forge on localhost for jobs. A job plays a VFX Lab effect, an
 -- Animation Lab clip or an Ability Composer move on a small stage in front of a fixed camera, while
 -- Forge records the Studio window and keeps the frames at the key beats for its critic.
 --
@@ -10,7 +10,7 @@
 -- (key colour) and let Forge grab the view the user framed.
 --
 -- Everything it creates is removed after each job and the camera is put back. It never runs in play
--- mode and only talks to 127.0.0.1. Studio asks once to allow HTTP requests to 127.0.0.1 and to allow
+-- mode and only talks to localhost. Studio asks once to allow HTTP requests to localhost and to allow
 -- script injection (it creates the job's ModuleScripts from Forge's Luau).
 --
 -- Forge Sync (plugin version 2; 3 adds the unsynced-reference report; 5 watches for late roots): in edit mode the plugin also streams the scripts and instances under
@@ -58,7 +58,7 @@
 -- another window with the same place already syncs it).
 -- Version 14: insert jobs. When the user turns on "Insert models dropped in the inbox" in Forge, an
 -- agent's <id>.insert.json puts a Roblox model file (.rbxm / .rbxmx) from Forge's model inbox into this
--- place: Forge serves the file's bytes on this same 127.0.0.1 channel (a plugin cannot read files),
+-- place: Forge serves the file's bytes on this same localhost channel (a plugin cannot read files),
 -- SerializationService:DeserializeInstancesAsync turns them into instances (for an .rbxmx Studio will
 -- not read, Forge's own reading of the XML is built with Instance.new), and they are parented under
 -- the job's parent inside one ChangeHistoryService recording, so Ctrl+Z removes them (and brings back
@@ -69,6 +69,9 @@
 -- someone else, rm=1 for this person. When someone else holds it, this person's Rojo is refused, so
 -- Forge sends their disk edits to Studio through this plugin (the Forge Direct Sync push batches) and
 -- two people can sync one place at once. The plugin only reads the lock; it never takes or clears it.
+-- Version 19: talks to http://localhost instead of http://127.0.0.1. Studio 0.751 (December 2026) refuses
+-- plugin requests to literal private addresses ("Request to private/reserved IP addresses is not
+-- allowed") and shows nothing in Output. A refusal other than "Forge is not running" is now printed once.
 --
 -- Roblox APIs used (Creator Hub): HttpService:RequestAsync, KeyframeSequenceProvider:
 -- RegisterKeyframeSequence, Animator:LoadAnimation / StepAnimations (edit-mode preview),
@@ -103,7 +106,7 @@ if not isEditMode() then
 	return
 end
 
-local URL = "http://127.0.0.1:__FORGE_PORT__/forge-bridge"
+local URL = "http://localhost:__FORGE_PORT__/forge-bridge"
 local VERSION = tonumber("__FORGE_BRIDGE_VERSION__") or 0
 local SETTING = "ForgeBridgeEnabled"
 local RETRY_SECONDS = 3
@@ -116,6 +119,7 @@ button.ClickableWhenViewportHidden = true
 local enabled = plugin:GetSetting(SETTING) ~= false
 local alive = true
 local connected = false
+local refusal = ""
 button:SetActive(enabled)
 
 button.Click:Connect(function()
@@ -2779,6 +2783,11 @@ task.spawn(function()
 			if connected then
 				print("[Forge Bridge] RBX Forge is not reachable; retrying")
 			end
+			-- Studio itself refused (permission denied, address blocked): say so once, or it looks like nothing happened.
+			if errText ~= refusal and not string.find(errText, "ConnectFail", 1, true) then
+				warn("[Forge Bridge] Studio could not reach RBX Forge: " .. string.sub(errText, 1, 200))
+			end
+			refusal = errText
 			if sync.session then
 				stopSync()
 				sync.waitingForForge = true
@@ -2789,6 +2798,7 @@ task.spawn(function()
 		end
 		if not connected then
 			connected = true
+			refusal = ""
 			print("[Forge Bridge] connected to RBX Forge")
 		end
 		if sync.waitingForForge then

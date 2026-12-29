@@ -11,7 +11,8 @@
 //        Forge holds the answer to "calibrate", "ready" and "beat" until it has grabbed the frame, so
 //        the plugin only moves on once the capture is done.
 //
-// Studio plugins may call programs on the same machine through localhost / 127.0.0.1 (Creator Hub,
+// Studio plugins may call programs on the same machine through localhost, but since Studio 0.751 (December
+// 2026) not through a literal 127.0.0.1 ("Request to private/reserved IP addresses is not allowed") (Creator Hub,
 // "HTTP service": https://create.roblox.com/docs/cloud-services/http-service); Studio may ask the
 // user once to allow the plugin to talk to that address (Plugin Management lists the permission).
 // No secrets travel here: jobs carry generated Luau and keyframes, events carry timings.

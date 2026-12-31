@@ -57,6 +57,7 @@ function gentree(): string {
 }
 
 interface During {
+  root: string
   bridge: StudioBridge
   service: SyncService
   trees: string[][]
@@ -116,7 +117,7 @@ async function runStudio(scenario: string, during?: (env: During) => Promise<voi
       children.push(execFile(lune!, ['run', harness, join(dir, 'ForgeBridge.luau'), scenario, linked ? LINK : ''], { cwd: dir, timeout: 60_000 }, (err, stdout, stderr) => (err ? rej(new Error(`${err.message}\n${stdout}\n${stderr}`)) : res(stdout + stderr))))
     })
     const mark = (name: string) => writeFileSync(join(dir, name), '')
-    const [out] = await Promise.all([run, during?.({ bridge, service, trees, polls: () => pollCount, mark })])
+    const [out] = await Promise.all([run, during?.({ root, bridge, service, trees, polls: () => pollCount, mark })])
     assert.match(out, /SCENARIO DONE/, out)
     return { root, out, status: await service.status(), trees, final: paths(), polls: pollCount }
   } finally {
@@ -420,4 +421,41 @@ test('plugin: Direct Sync pushes new/edited scripts disk -> Studio without poll-
   assert.match(out, /TET UPDATED print\("from disk"\)/, out)
   assert.match(out, /RECORDING Commit Forge Direct Sync/, out)
   assert.equal(readFileSync(join(root, 'src/client/TET.client.luau'), 'utf8'), 'print("from disk")\n')
+})
+
+test('plugin: text JSON cannot hold (packed effect curves) syncs byte for byte and never stops the snapshot', { skip }, async () => {
+  const read = (root: string, rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : '')
+  const base = 'src/client/Client/Controllers/Fx'
+  let root = ''
+  const curve = () => /"BinaryString": "([^"]*)"/.exec(read(root, `${base}/Slash/init.meta.json`))?.[1]
+  const { out, status } = await runStudio(
+    'binary-values',
+    async (env) => {
+      root = env.root
+      const until = async (ok: () => boolean) => {
+        const end = Date.now() + 20_000
+        while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 100))
+      }
+      const conflicts = async () => (await env.service.status()).places[0]?.conflicts ?? 0
+      const end = Date.now() + 20_000
+      while (!(await conflicts()) && Date.now() < end) await new Promise((r) => setTimeout(r, 100))
+      await env.service.resolveAll(`local:${LINK}`, 'studio', 'first-run')
+      await until(() => curve() !== undefined)
+      const first = curve()
+      env.mark('snapshot')
+      assert.equal(first, Buffer.from([0, 0, 0x80, 0x3f, 0x83, 0x24, 0xea, 0x3d]).toString('base64'))
+      await until(() => curve() !== first && read(root, 'src/client/Client/init.client.luau').includes('after'))
+      env.mark('live')
+    },
+    { engine: 'forge' }
+  )
+  assert.equal(curve(), Buffer.from([0xed, 0xa0, 0x80, 1]).toString('base64'), out)
+  assert.match(read(root, `${base}/Slash/init.meta.json`), /"Label": "h\u00e9llo"/)
+  assert.equal(read(root, `${base}/Play.luau`), "return 'play'\n", out)
+  assert.equal(read(root, 'src/client/Client/init.client.luau'), "print('after')\n", out)
+  assert.equal(read(root, `${base}/BadSource.luau`), '')
+  assert.match(out, /Bad\?Name: its name is not valid text/, out)
+  assert.match(out, /BadSource: its source is not valid text/, out)
+  assert.doesNotMatch(out, /convert to JSON|could not encode/, out)
+  assert.equal(status.places.find((p) => p.placeKey === `local:${LINK}`)?.connected, true, JSON.stringify(status.places))
 })

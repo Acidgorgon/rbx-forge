@@ -229,6 +229,18 @@ end
 
 local HttpService = {}
 function HttpService:JSONEncode(v)
+	-- Studio 0.751's rule: every string must be UTF-8 without surrogates.
+	local function check(x)
+		if type(x) == "string" then
+			assert(utf8.len(x) and not string.find(x, "\237[\160-\191]"), "Can't convert to JSON")
+		elseif type(x) == "table" then
+			for k, y in x do
+				check(k)
+				check(y)
+			end
+		end
+	end
+	check(v)
 	return encode(v)
 end
 function HttpService:JSONDecode(s)
@@ -543,6 +555,26 @@ elseif scenario == "direct-push" then
 	end
 	assert(tet.Source == 'print("from disk")\n', "expected TET updated from disk, got: " .. tostring(tet.Source))
 	print("TET UPDATED " .. tostring(tet.Source))
+end
+
+if scenario == "binary-values" then
+	-- Effect plugins keep packed curves in string attributes: not UTF-8, which JSONEncode refuses.
+	local _, script = rojoBuildsClient()
+	local controllers = methods.FindFirstChild(script, "Controllers")
+	local fx = new("Folder", "Fx", nil)
+	new("ModuleScript", "Play", fx, "return 'play'")
+	local slash = new("Folder", "Slash", fx)
+	data[slash].attrs.Size_Curve = "\0\0\128?\131$\234="
+	data[slash].attrs.Label = "h\u{e9}llo"
+	new("Folder", "Bad\255Name", fx)
+	new("ModuleScript", "BadSource", fx, "return '\255'")
+	fx.Parent = controllers
+	waitForMarker("snapshot")
+	-- Live: a changed curve, then an ordinary edit after it.
+	slash:SetAttribute("Size_Curve", "\237\160\128\1")
+	data[slash].signals.AttributeChanged:Fire("Size_Curve")
+	script.Source = "print('after')"
+	waitForMarker("live")
 end
 
 print("SCENARIO DONE")

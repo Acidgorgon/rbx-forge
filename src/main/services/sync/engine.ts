@@ -1062,7 +1062,7 @@ export class SyncEngine {
       if (node.oversize || typeof node.source !== 'string') {
         plan.keep.add(file)
         plan.keep.add(adjacent)
-        plan.refused.push({ path: node.path, note: node.oversize ? 'script too large to sync (oversize)' : 'script without source' })
+        plan.refused.push({ path: node.path, note: node.oversize ? 'script too large to sync, or not plain text (oversize)' : 'script without source' })
         return
       }
       const source = node.source

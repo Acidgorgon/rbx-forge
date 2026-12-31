@@ -1,6 +1,6 @@
 --!nonstrict
 -- forge-bridge-version: __FORGE_BRIDGE_VERSION__
--- forge-bridge-template: 19
+-- forge-bridge-template: 20
 -- Forge Bridge: the Studio side of RBX Forge's "Studio check". RBX Forge writes this plugin into the
 -- local Plugins folder; it polls Forge on localhost for jobs. A job plays a VFX Lab effect, an
 -- Animation Lab clip or an Ability Composer move on a small stage in front of a fixed camera, while
@@ -72,6 +72,12 @@
 -- Version 19: talks to http://localhost instead of http://127.0.0.1. Studio 0.751 (December 2026) refuses
 -- plugin requests to literal private addresses ("Request to private/reserved IP addresses is not
 -- allowed") and shows nothing in Output. A refusal other than "Forge is not running" is now printed once.
+-- Version 20: text JSON cannot hold no longer stops the sync. HttpService:JSONEncode refuses a string that
+-- is not UTF-8 ("Can't convert to JSON"), and effect plugins keep packed curves in string attributes, so
+-- one such effect under a mapped root failed every snapshot of the place. Those values now go as Rojo's
+-- { BinaryString = base64 }, byte for byte. A name, tag or script that is not UTF-8 is left in Studio and
+-- named in Output. An encoding failure is no longer taken for "Forge is not running" (which retried at
+-- once, over and over, until Studio's HTTP limit), and the same failure is printed once.
 --
 -- Roblox APIs used (Creator Hub): HttpService:RequestAsync, KeyframeSequenceProvider:
 -- RegisterKeyframeSequence, Animator:LoadAnimation / StepAnimations (edit-mode preview),
@@ -134,7 +140,8 @@ local function request(method: string, path: string, body: any?): (boolean, any)
 		return HttpService:RequestAsync({
 			Url = URL .. path,
 			Method = method,
-			Body = if body ~= nil then HttpService:JSONEncode(body) else nil,
+			-- A string is JSON already (syncPost).
+			Body = if type(body) == "string" then body elseif body ~= nil then HttpService:JSONEncode(body) else nil,
 			Headers = if body ~= nil then { ["Content-Type"] = "application/json" } else nil,
 		})
 	end)
@@ -668,6 +675,7 @@ local sync = {
 	outlineLast = 0,
 	outlineScan = 0,
 	outlineSent = nil :: string?,
+	lastFailure = nil :: string?, -- v20: printed once until a snapshot goes through
 }
 -- Ids stay the same for an instance for the whole Studio session, across re-snapshots.
 local syncIds: { [Instance]: string } = setmetatable({}, { __mode = "k" }) :: any
@@ -709,6 +717,43 @@ local function idFor(inst: Instance): string
 	return id
 end
 
+-- v20: what HttpService:JSONEncode accepts as a string: UTF-8 without surrogates (checked against Studio
+-- 0.751; utf8.len alone lets surrogates, ED A0..BF, through).
+local function isText(s: string): boolean
+	return utf8.len(s) ~= nil and not string.find(s, "\237[\160-\191]")
+end
+
+-- Says once per instance and reason what stays in Studio because it is not text.
+local notedText: { [Instance]: { [string]: boolean } } = setmetatable({}, { __mode = "k" }) :: any
+local function noteNotText(inst: Instance, what: string)
+	local seen = notedText[inst]
+	if not seen then
+		seen = {}
+		notedText[inst] = seen
+	end
+	if seen[what] then
+		return
+	end
+	seen[what] = true
+	local where = string.gsub(table.concat(pathOf(inst), "."), "[^\32-\126]", "?")
+	warn("[Forge Bridge] Forge Sync: " .. string.sub(where, 1, 300) .. ": " .. what .. "; it stays in Studio only")
+end
+
+local B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function toBase64(s: string): string
+	local out = {}
+	for i = 1, #s, 3 do
+		local a, b, c = string.byte(s, i, i + 2)
+		local n = a * 65536 + (b or 0) * 256 + (c or 0)
+		local function digit(shift: number): string
+			local k = bit32.band(bit32.rshift(n, shift), 63) + 1
+			return string.sub(B64_ALPHABET, k, k)
+		end
+		table.insert(out, digit(18) .. digit(12) .. (if b then digit(6) else "=") .. (if c then digit(0) else "="))
+	end
+	return table.concat(out)
+end
+
 -- The instance path when it is inside a mapped root and not skipped, else nil.
 local function syncPath(inst: Instance): { string }?
 	local root: Instance? = nil
@@ -724,6 +769,10 @@ local function syncPath(inst: Instance): { string }?
 	local node: Instance? = inst
 	while node and node ~= root do
 		if SYNC_SKIP_NAMES[node.Name] or node.Name == "" then
+			return nil
+		end
+		if not isText(node.Name) then
+			noteNotText(node, "its name is not valid text (UTF-8)")
 			return nil
 		end
 		node = node.Parent
@@ -746,7 +795,9 @@ end
 -- numbers and booleans stay plain (Rojo infers String/Content/Float64/Bool from the property).
 local function encodeValue(v: any): any
 	local t = typeof(v)
-	if t == "string" or t == "boolean" then
+	if t == "string" then
+		return if isText(v) then v else { BinaryString = toBase64(v) }
+	elseif t == "boolean" then
 		return v
 	elseif t == "number" then
 		return if finite(v) then v else nil
@@ -783,6 +834,16 @@ local function encodeValue(v: any): any
 		return { NumberSequence = { keypoints = points } }
 	end
 	return nil -- Instance refs and other types are not synced
+end
+
+-- encodeValue for one property or attribute; a binary value over Forge's per-value limit is left out.
+local SYNC_MAX_BINARY = 48 * 1024
+local function encodeFor(inst: Instance, name: string, v: any): any
+	if type(v) == "string" and #v > SYNC_MAX_BINARY and not isText(v) then
+		noteNotText(inst, name .. " holds more than 48 KB of binary data")
+		return nil
+	end
+	return encodeValue(v)
 end
 
 local function propsFor(inst: Instance): { string }
@@ -905,6 +966,9 @@ local function buildNode(inst: Instance, path: { string }): any
 		if ok and type(source) == "string" then
 			if #source > SYNC_MAX_SOURCE then
 				node.oversize = true
+			elseif not isText(source) then
+				node.oversize = true -- Forge leaves its file alone
+				noteNotText(inst, "its source is not valid text (UTF-8)")
 			else
 				node.source = source
 			end
@@ -925,7 +989,7 @@ local function buildNode(inst: Instance, path: { string }): any
 					return (inst :: any)[name]
 				end)
 				if ok and (not defaults or defaults[name] ~= value) then
-					out[name] = encodeValue(value)
+					out[name] = encodeFor(inst, name, value)
 				end
 			end
 			if next(out) then
@@ -935,14 +999,21 @@ local function buildNode(inst: Instance, path: { string }): any
 	end
 	local attributes = {}
 	for name, value in inst:GetAttributes() do
-		if name ~= LINK_ATTRIBUTE then
-			attributes[name] = encodeValue(value)
+		if name ~= LINK_ATTRIBUTE and isText(name) then
+			attributes[name] = encodeFor(inst, name, value)
 		end
 	end
 	if next(attributes) then
 		node.attributes = attributes
 	end
-	local tags = CollectionService:GetTags(inst)
+	local tags = {}
+	for _, tag in CollectionService:GetTags(inst) do
+		if isText(tag) then
+			table.insert(tags, tag)
+		else
+			noteNotText(inst, "one of its tags is not valid text (UTF-8)")
+		end
+	end
 	if #tags > 0 then
 		node.tags = tags
 	end
@@ -956,11 +1027,11 @@ local function nodeBytes(node: any): number
 	if node.source then
 		n += math.ceil(#node.source * 1.15)
 	end
-	for _ in node.properties or {} do
-		n += 120
-	end
-	for _ in node.attributes or {} do
-		n += 120
+	for _, values in { node.properties or {}, node.attributes or {} } do
+		for _, v in values do
+			local text = if type(v) == "table" then v.BinaryString else v
+			n += 120 + (if type(text) == "string" then #text else 0)
+		end
 	end
 	return n
 end
@@ -1123,8 +1194,33 @@ local function resolve(path: { string }): Instance?
 	return node
 end
 
+-- The first instance in a snapshot or change body that JSONEncode refuses, for the error text.
+local function unencodable(body: any): string
+	local function bad(node: any): boolean
+		return node ~= nil and not pcall(HttpService.JSONEncode, HttpService, node)
+	end
+	for _, item in body.nodes or body.changes or {} do
+		if bad(item) then
+			local node = item.node or item
+			for _, d in item.descendants or {} do
+				if bad(d) then
+					node = d
+					break
+				end
+			end
+			return " at " .. string.sub((string.gsub(table.concat(node.path or {}, "."), "[^\32-\126]", "?")), 1, 300)
+		end
+	end
+	return ""
+end
+
 local function syncPost(route: string, body: any): (boolean, string?)
-	local ok, answer = request("POST", "/sync/" .. route, body)
+	-- Encoded here, not in request(): a value JSON cannot hold is not "Forge is unreachable".
+	local encoded, json = pcall(HttpService.JSONEncode, HttpService, body)
+	if not encoded then
+		return false, "could not encode the " .. route .. unencodable(body) .. " (" .. tostring(json) .. ")"
+	end
+	local ok, answer = request("POST", "/sync/" .. route, json)
 	if not ok then
 		if type(answer) ~= "number" then
 			sync.waitingForForge = true
@@ -1402,6 +1498,7 @@ local function startSync(): string
 		end))
 	end
 	local count = sendSnapshot(gen)
+	sync.lastFailure = nil
 	sync.pushPending = true
 	sync.lastPushPoll = 0
 	print(("[Forge Bridge] Forge Sync: sent %d instances from %d roots"):format(count, #sync.roots))
@@ -1562,7 +1659,7 @@ local function outlineProps(inst: Instance): any
 			local ok, value = pcall(function()
 				return (inst :: any)[entry[2]]
 			end)
-			if ok and type(value) == "string" and value ~= "" and #value <= 1024 then
+			if ok and type(value) == "string" and value ~= "" and #value <= 1024 and isText(value) then
 				props = props or {}
 				props[entry[2]] = value
 			end
@@ -1604,7 +1701,7 @@ local function sendOutline(gen: number)
 			continue
 		end
 		for _, child in inst:GetChildren() do
-			if OUTLINE_SKIP_CLASSES[child.ClassName] or SYNC_SKIP_NAMES[child.Name] or child.Name == "" or insideSyncRoot(child) then
+			if OUTLINE_SKIP_CLASSES[child.ClassName] or SYNC_SKIP_NAMES[child.Name] or child.Name == "" or not isText(child.Name) or insideSyncRoot(child) then
 				continue
 			end
 			local childPath = table.clone(path)
@@ -1671,6 +1768,19 @@ pcall(function()
 	collectionService = game:GetService("CollectionService")
 end)
 
+local function fromBase64(text: string): string?
+	local out, acc, bits = {}, 0, 0
+	for c in string.gmatch(text, "[%w%+/]") do
+		acc = bit32.band(acc * 64 + (string.find(B64_ALPHABET, c, 1, true) :: number) - 1, 0xFFFF)
+		bits += 6
+		if bits >= 8 then
+			bits -= 8
+			table.insert(out, string.char(bit32.band(bit32.rshift(acc, bits), 255)))
+		end
+	end
+	return table.concat(out)
+end
+
 local function decodeRojoValue(v: any): any
 	local t = type(v)
 	if t == "string" or t == "boolean" or t == "number" then
@@ -1679,7 +1789,9 @@ local function decodeRojoValue(v: any): any
 	if t ~= "table" then
 		return nil
 	end
-	if v.Vector3 then
+	if type(v.BinaryString) == "string" then
+		return fromBase64(v.BinaryString)
+	elseif v.Vector3 then
 		return Vector3.new(v.Vector3[1], v.Vector3[2], v.Vector3[3])
 	elseif v.Vector2 then
 		return Vector2.new(v.Vector2[1], v.Vector2[2])
@@ -2062,7 +2174,10 @@ local function syncLoop()
 			local ok, result = pcall(startSync)
 			sync.starting = false
 			if not ok then
-				warn("[Forge Bridge] Forge Sync: " .. tostring(result))
+				if tostring(result) ~= sync.lastFailure then
+					sync.lastFailure = tostring(result)
+					warn("[Forge Bridge] Forge Sync: " .. tostring(result))
+				end
 				stopSync()
 				if not sync.waitingForForge then
 					sync.wanted = true
